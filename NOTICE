@@ -8,3 +8,7 @@ see licenses/FILM-PROFILES.txt.
 The editor glyphs have separate CC BY-SA 4.0 terms;
 see licenses/GLYPHS.txt. Third-party components retain their own licences;
 see THIRD_PARTY_NOTICES.md. No trademark rights are granted.
+
+This fork (https://github.com/ryanabraham1/film-darkroom) changes the original: it adds the studio/ application,
+tools/film-data/ and eleven film profiles, lets the WebAssembly engine take an input already on the GPU, exports
+previews and shot details from the RAW decoder, and restores the single-pass RAW color table shader.
