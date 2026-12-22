@@ -2060,7 +2060,6 @@ final class VogelDeveloper: HostDeveloper {
                 movieLight = nil
                 movieLightSize = (0, 0)
             }
-            ff_context_trim_memory(ctx)
         }
         outputBuffer.removeAll(keepingCapacity: false)
         outputBuffer8.removeAll(keepingCapacity: false)
