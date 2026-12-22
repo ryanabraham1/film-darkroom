@@ -484,7 +484,14 @@ struct VogelWasmEngine {
                               const std::vector<uint16_t>* f16_source) {
         if (selectCachedInput(hv.width, hv.height, hash)) return true;
         ff_surface_t nextSurf = nullptr;
-        if (ff_surface_upload_host(ctx, &hv, &nextSurf) != FF_OK || !nextSurf) {
+        if (hv.data == nullptr) {
+            // The host fills this one on the GPU (vogel_prepare_input_gpu).
+            if (ff_surface_create(ctx, hv.width, hv.height, FF_FMT_RGBA16_FLOAT,
+                                  FF_USAGE_SAMPLED | FF_USAGE_COPY_DST, &nextSurf) != FF_OK || !nextSurf) {
+                captureError("ff_surface_create failed");
+                return false;
+            }
+        } else if (ff_surface_upload_host(ctx, &hv, &nextSurf) != FF_OK || !nextSurf) {
             captureError("ff_surface_upload_host failed");
             return false;
         }
@@ -763,6 +770,31 @@ int vogel_select_input(void* handle, uint32_t w, uint32_t h, uint32_t hash_lo, u
     if (!eng || w == 0 || h == 0) return 0;
     const uint64_t hash = (static_cast<uint64_t>(hash_hi) << 32u) | static_cast<uint64_t>(hash_lo);
     return eng->selectCachedInput(w, h, hash) ? 1 : 0;
+}
+
+// An input whose pixels (RGBA16Float, linear Rec.2020) are already on this WebGPU device. Returns the ID in
+// Module._vogelGpu.textures of the texture to copy them into before the next render, or 0. *out_cached is 1
+// when that content is there from before.
+EMSCRIPTEN_KEEPALIVE
+uint32_t vogel_prepare_input_gpu(void* handle, uint32_t w, uint32_t h, uint32_t hash_lo, uint32_t hash_hi,
+                                 int32_t* out_cached) {
+    vogel_js_clear_gpu_error();
+    auto* eng = static_cast<VogelWasmEngine*>(handle);
+    if (!eng || w == 0 || h == 0) {
+        g_wasm_error = "vogel_prepare_input_gpu: invalid arguments";
+        return 0u;
+    }
+    const uint64_t hash = (static_cast<uint64_t>(hash_hi) << 32u) | static_cast<uint64_t>(hash_lo);
+    const bool cached = eng->selectCachedInput(w, h, hash);
+    if (out_cached) *out_cached = cached ? 1 : 0;
+    if (!cached) {
+        ff_host_buffer_view_t hv{};
+        hv.width = w;
+        hv.height = h;
+        hv.pixel_format = FF_FMT_RGBA16_FLOAT;
+        if (!eng->replaceInputFromHost(hv, hash, nullptr)) return 0u;
+    }
+    return static_cast<uint32_t>(ff_surface_gpu_handle_id(eng->in_surface));
 }
 
 EMSCRIPTEN_KEEPALIVE

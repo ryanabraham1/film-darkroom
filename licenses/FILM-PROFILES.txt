@@ -83,3 +83,28 @@ They are estimates, not measured film constructions. Aerocolor's generic PET
 optical constants use the CC0 RefractiveIndex.INFO Zhang dataset:
 https://refractiveindex.info/?shelf=organic&book=polyethylene_terephthalate&page=Zhang
 See docs/layered-transport.md in the source repository for assumptions and limits.
+
+
+Profiles added by this fork
+
+  cinestill50d.json
+  delta100.json
+  delta400.json
+  panf50.json
+  portra160.json
+  portra800.json
+  tmax400.json
+  tmaxp3200.json
+  velvia100.json
+  vision200t.json
+  vision50d.json
+
+These are adapted from the Fotufilm profiles above and are licensed under the
+same CC BY-SA 4.0. Their characteristic curves, base density and spectral
+sensitivity were read from the makers' published data sheets; everything a
+maker does not publish is carried over from a related Fotufilm profile. The
+script tools/film-data/build_stocks.py makes them and records which came from
+where. velvia100.json also uses spectral data from the spektrafilm profile
+"fujifilm_velvia_100", Copyright (c) 2026 Andrea Volpato, CC BY-SA 4.0,
+https://github.com/andreavolpato/spektrafilm, reduced to its sensitivity and
+dye curves. cinestill50d.json borrows its halation from cinestill400d.json.
