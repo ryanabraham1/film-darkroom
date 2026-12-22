@@ -140,6 +140,10 @@ const char *raw_lens_model() { return decoder ? decoder->imgdata.lens.Lens : "";
 const char *raw_lens_make() { return decoder ? decoder->imgdata.lens.LensMake : ""; }
 float raw_focal_length() { return decoder ? decoder->imgdata.other.focal_len : 0; }
 float raw_aperture() { return decoder ? decoder->imgdata.other.aperture : 0; }
+float raw_iso() { return decoder ? decoder->imgdata.other.iso_speed : 0; }
+float raw_shutter() { return decoder ? decoder->imgdata.other.shutter : 0; }
+double raw_timestamp() { return decoder ? double(decoder->imgdata.other.timestamp) : 0; }
+int raw_flip() { return decoder ? decoder->imgdata.sizes.flip : 0; }
 unsigned raw_camera_channels() { return decoder ? decoder->imgdata.idata.colors : 0; }
 float raw_camera_wb(unsigned channel) {
     return decoder && channel < 3 ? decoder->imgdata.color.cam_mul[channel] : 0;
