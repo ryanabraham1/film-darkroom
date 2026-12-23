@@ -123,6 +123,13 @@ test('settings are copied by group, and old edits gain what is new', () => {
   assert.equal(revive({ light: { exposure: 2 } }).light.contrast, 0)
 })
 
+test('a new photo prints true tones, and one developed before that choice stays soft', () => {
+  assert.equal(neutral().film.tones, 'true')
+  assert.equal(revive({ film: { id: 'portra400' } }).film.tones, 'soft')
+  assert.equal(revive({ film: { id: 'portra400', tones: 'true' } }).film.tones, 'true')
+  assert.equal(revive({}).film.tones, 'true')
+})
+
 test('the written color profiles are well formed', () => {
   for (const space of ['srgb', 'display-p3']) {
     const p = iccProfile(space)

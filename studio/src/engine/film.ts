@@ -48,6 +48,9 @@ export function mediumOf(film: Film): string {
   return !info ? 'screen' : film.medium === 'auto' ? usualMedium(info) : film.medium
 }
 
+/** Whether a way of seeing the film is a color print, whose highlights and shadows can be softened. */
+export const hasTones = (medium: string) => !['negative', 'screen', 'lab-scan', 'telecine', 'vc_bw_multigrade'].includes(medium)
+
 /** The film settings as the engine's numbers, for a whole photo of `width` by `height` pixels. */
 export function filmSlots(film: Film, info: FilmInfo, width: number, height: number, headroom: number, o: { seed?: number; steady?: boolean } = {}) {
   const v = new Float64Array(SLOTS.length)
@@ -94,6 +97,7 @@ export function filmSlots(film: Film, info: FilmInfo, width: number, height: num
   // Paper contrast is set as in a darkroom: magenta light for harder, yellow for softer, with the exposure to match.
   const harder = medium.kind === MEDIUM.multigrade ? Math.max(film.contrast, 0) / 100 : 0
   const softer = medium.kind === MEDIUM.multigrade ? Math.max(-film.contrast, 0) / 100 : 0
+  const soft = film.tones === 'soft' ? 1 : 0
   const trim = fixedTone ? film.print + (slide ? 1 : -1) * colorStops : 0
 
   put({
@@ -130,11 +134,13 @@ export function filmSlots(film: Film, info: FilmInfo, width: number, height: num
     SCANNER_PEAKS_R: 1, SCANNER_PEAKS_G: 1, SCANNER_PEAKS_B: 1, SCANNER_BALANCE_MAX_D: 4,
     SCANNER_MAX_R: 1e30, SCANNER_MAX_G: 1e30, SCANNER_MAX_B: 1e30, SCANNER_OPAQUE_D: 4,
     SCANNER_DENOISE_DETAIL: 0.5, SCANNER_DENOISE_SIZE: 0.5,
-    PRINT_TONE_MODE: fixedTone ? 3 : 0, PRINT_TONE_SHOULDER_PROTECT: 1, PRINT_TONE_SHADOW_OPEN: 1, PRINT_TONE_BPC_MODE: -1,
+    PRINT_TONE_MODE: fixedTone ? 3 : 0, PRINT_TONE_SHOULDER_PROTECT: soft, PRINT_TONE_SHADOW_OPEN: soft,
+    PRINT_TONE_BPC_MODE: soft ? -1 : 0,
     PRINT_USER_TRIM_EV: clamp(trim, -6, 6), DELIVERY_INTENT: fixedTone ? 1 : 0,
     DELIVERY_CODE_LO: -1, DELIVERY_CODE_HI: -1,
     PRINT_FINISH_GAIN_R: 1, PRINT_FINISH_GAIN_G: 1, PRINT_FINISH_GAIN_B: 1, PRINT_FINISH_SATURATION: 1,
-    PRINT_HDR_SHOULDER: 0.5, PRINT_HDR_HIGHLIGHT_CHROMA: 0.65, EMULSION_GLOW_SCALE: 1, OUTPUT_SOFTNESS_SCALE: 1,
+    PRINT_HDR_SHOULDER: 0.5, PRINT_HDR_HIGHLIGHT_CHROMA: 0.65, OUTPUT_SOFTNESS_SCALE: 1,
+    EMULSION_GLOW_SCALE: 0, // the makers' sharpness curves already hold the light that scatters in the film
   })
   return { slots: v, medium: medium.id }
 }

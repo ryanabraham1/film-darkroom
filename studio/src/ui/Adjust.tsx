@@ -1,7 +1,7 @@
 // The right-hand panel of settings that apply to the whole photo.
 import { useRef, useState } from 'react'
 import { P3_REC2020, apply as times, describeLight, oklab, srgbDecode } from '../engine/color'
-import { mediumOf } from '../engine/film'
+import { hasTones, mediumOf } from '../engine/film'
 import { autoLight, curveThrough, regionCurve, whiteForGray, whiteOf } from '../engine/settings'
 
 import { neutral, set, starting, type CurveChannel, type Point, type PointColor, type WhiteBalanceMode } from '../state/edit'
@@ -35,6 +35,9 @@ function FilmPanel() {
         <Pick label={medium === 'negative' || medium === 'screen' ? 'Seen as' : 'Printed on'} value={film.medium}
           options={[{ id: 'auto', name: mediumName(usual) }, ...media.filter((m) => m.id !== usual)]}
           onPick={(v) => change('Print', 'film.medium', v)} />
+        {hasTones(medium) && kind !== 'bw' && <Pick label="Print tones" value={film.tones}
+          options={[{ id: 'true', name: 'As the print shows them' }, { id: 'soft', name: 'Softened for screens' }]}
+          onPick={(v) => change('Print tones', 'film.tones', v)} />}
       </div>
       <EditSlider path="film.ev" label="Exposed at" name="Film exposure" min={-3} max={3} step={0.1} places={1} unit=" EV" />
       <EditSlider path="film.push" label="Push or pull" min={low} max={high} step={0.5} places={1} />

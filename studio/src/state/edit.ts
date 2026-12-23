@@ -7,6 +7,8 @@ export interface Film {
   id: string | null
   format: string
   medium: string
+  /** A color print's own highlights and shadows, or both opened up as screens show them. */
+  tones: 'true' | 'soft'
   ev: number
   push: number
   grain: number
@@ -191,7 +193,7 @@ const eight = () => [0, 0, 0, 0, 0, 0, 0, 0]
 export function neutral(): Edit {
   return {
     film: {
-      id: null, format: '35mm', medium: 'auto', ev: 0, push: 0, grain: 100, grainSize: 100, halation: 100, print: 0, contrast: 0,
+      id: null, format: '35mm', medium: 'auto', tones: 'true', ev: 0, push: 0, grain: 100, grainSize: 100, halation: 100, print: 0, contrast: 0,
       cyan: 0, magenta: 0, yellow: 0, couplers: 100, bleach: 0, expired: 0, shutter: 0, flash: 0,
     },
     light: { exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0 },
@@ -298,5 +300,8 @@ export function revive(saved: Partial<Edit>): Edit {
     const plain = typeof value === 'object' && !Array.isArray(value)
     base[key] = plain ? { ...(base[key] as object), ...(value as object) } : value
   }
-  return base as unknown as Edit
+  const edit = base as unknown as Edit
+  // Photos printed before there was a choice were softened, and were edited to look right that way.
+  if (edit.film.id && !saved.film?.tones) edit.film.tones = 'soft'
+  return edit
 }

@@ -357,7 +357,7 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const core::FilmMaterial& so
                                                     const core::Spectrum81& enlarger_lamp,
                                                     const core::Spectrum81& view_lamp,
                                                     float callier_blend,
-                                                    bool paper_curves_are_status_a = false,
+                                                    bool paper_measured_net_of_base = false,
                                                     float* out_paper_mid_logh = nullptr,
                                                     std::array<float, 3>* out_src_mid_log_e = nullptr,
                                                     std::array<float, 3>* out_target_log_h = nullptr) noexcept;

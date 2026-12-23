@@ -1,6 +1,7 @@
 // The grading tools for the node in hand, one panel at a time.
 import { useState, type ReactNode } from 'react'
 import { FORMATS, FILMS, family, filmById, mediumName, MEDIA, usualMedium } from '../../state/films'
+import { hasTones, mediumOf } from '../../engine/film'
 import type { Film, Point } from '../../state/edit'
 import { autoColor, balanceTo, followWindow } from '../../video/analysis'
 import { useLook } from '../../video/commands'
@@ -315,6 +316,7 @@ function FilmPanel() {
           <div className="picks">
             <Pick label="Film" value={film.id!} options={FILMS.map((f) => ({ id: f.id, name: f.name }))} onPick={(v) => useLook({ film: v })} />
             <Pick label="Seen on" value={film.medium} options={[{ id: 'auto', name: `${mediumName(usualMedium(info))}, usual` }, ...mediaFor(film.id).map((m) => ({ id: m.id, name: m.name }))]} onPick={(v) => editNode('Print', (n) => { n.film.medium = v })} />
+            {hasTones(mediumOf(film)) && info.kind !== 'bw' && <Pick label="Print tones" value={film.tones} options={[{ id: 'true', name: 'As the print shows them' }, { id: 'soft', name: 'Softened for screens' }]} onPick={(v) => editNode('Print tones', (n) => { n.film.tones = v as Film['tones'] })} />}
           </div>
           <div className="gap" />
           <NodeSlider path="filmMix" label="Strength" min={0} max={100} start={100} unit="%" />

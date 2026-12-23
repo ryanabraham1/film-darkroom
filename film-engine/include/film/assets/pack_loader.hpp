@@ -125,6 +125,9 @@ struct ResolvedReflectionPaper {
     std::string                        display_name;
     bool                               is_monochrome = false;
     bool                               curves_are_status_a = false; // True => curves are net Status A; unmix in 3D inside PrintToXYZLUT!
+    // Print curves are measured on a gray, as net Status A. They are turned into the amount of dye each layer makes
+    // (as in the emulsion, where a layer answers only to its own exposure), and the print is viewed without its base.
+    bool                               measured_net_of_base = false;
     Spectrum81                         substrate_reflectance{};
     std::array<Spectrum81, 3>          unit_dyes{}; // [C, M, Y] or [Silver, 0, 0]
     std::vector<ResolvedPaperComponent> components; // 1 for color/graded, 2+ for B&W VC split-grade!
@@ -136,6 +139,8 @@ struct ResolvedTransmissionPrint {
     std::string                   display_name;
     bool                          is_intermediate = false;
     bool                          curves_are_status_a = false; // True => curves are net Status A; unmix in 3D inside PrintToXYZLUT!
+    bool                          measured_net_of_base = false; // As in ResolvedReflectionPaper
+    std::array<float, 3>          status_a_ref_logh{0.0f, 0.0f, 0.0f}; // Where a gray reaches the density the sensitivities are read at
     std::shared_ptr<FilmMaterial> material;
     std::array<Spectrum81, 3>     spectral_sensitivities{};
     std::array<SampledCurve1D, 3> hd_curves{};

@@ -2871,12 +2871,12 @@ bool StreamSession::prepare(uint32_t width,
         std::array<float, 3> targetLogH{0.0f, 0.0f, 0.0f};
         auto ra4Timing = computeSourceToRa4TimingOffset(*stock_.material, *paperMat, paperCurves, paperSens,
                                                         timingLamp, viewLamp, cfg.paper_color.callier_blend,
-                                                        paper->curves_are_status_a, &prepared_paper_mid_logh_,
+                                                        paper->measured_net_of_base, &prepared_paper_mid_logh_,
                                                         &srcMidLogE, &targetLogH);
         const float effPc = std::max(cfg.paper_color.print_correction, cfg.simulate.print_correction);
         std::array<float, 3> cScale = {1.0f, 1.0f, 1.0f};
         if (!usePr && effPc > 1e-5f) {
-            const Spectrum81 refView = paper->curves_are_status_a ? illuminantDaylightNorm(5003.0f) : viewLamp;
+            const Spectrum81 refView = paper->measured_net_of_base ? illuminantDaylightNorm(5003.0f) : viewLamp;
             cScale = computeNeutralPrintingBalance(
                 *stock_.material, unpushed_stock_ ? &(*unpushed_stock_) : &stock_,
                 *paperMat, paperCurves, paperSens,
@@ -6721,11 +6721,11 @@ bool LiveScanSession::prepare(uint32_t width,
         std::array<float, 3> targetLogH{0.0f, 0.0f, 0.0f};
         auto ra4Timing = computeSourceToRa4TimingOffset(*material_, *paperMat, paperCurves, paperSens,
                                                         timingLamp, viewLamp, graph.paper_color.callier_blend,
-                                                        paper->curves_are_status_a, &prepared_paper_mid_logh_,
+                                                        paper->measured_net_of_base, &prepared_paper_mid_logh_,
                                                         &srcMidLogE, &targetLogH);
         std::array<float, 3> cScale = {1.0f, 1.0f, 1.0f};
         if (!usePr && graph.paper_color.print_correction > 1e-5f) {
-            const Spectrum81 refView = paper->curves_are_status_a ? illuminantDaylightNorm(5003.0f) : viewLamp;
+            const Spectrum81 refView = paper->measured_net_of_base ? illuminantDaylightNorm(5003.0f) : viewLamp;
             cScale = computeNeutralPrintingBalance(
                 *material_, optStock,
                 *paperMat, paperCurves, paperSens,

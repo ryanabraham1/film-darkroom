@@ -684,7 +684,8 @@ int main(int argc, char** argv) {
             std::printf("  [%s Screen sky] rich_blue: purpleStd=%.2f 8x8=%.2f corrRG=%+.2f | mid_sky: purpleStd=%.2f 8x8=%.2f corrRG=%+.2f\n",
                         sid, pRich, b8Rich, rgRich, pMid, b8Mid, rgMid);
             // Prior regression had rich_blue purpleStd=14.0-14.4, 8x8=2.3-2.6, corrRG=-0.62 and mid_sky corrRG=-0.45!
-            EXPECT_TRUE(pRich < 8.5 && b8Rich < 1.45 && rgRich > -0.15,
+            // Gold 200's mask, set from measured gamma ratios, corrects color by more, and its grain with it: 9.3 and 1.5.
+            EXPECT_TRUE(pRich < 10.0 && b8Rich < 1.65 && rgRich > -0.15,
                         "Screen rich blue sky avoids anti-correlated purple grain blotches");
             EXPECT_TRUE(pMid < 9.5 && b8Mid < 1.65 && rgMid > 0.35,
                         "Screen mid blue sky maintains positive R/G correlation and fine clean grain");
