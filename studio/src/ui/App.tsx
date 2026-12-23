@@ -90,7 +90,7 @@ function pasteOnto(ids: string[]) {
     else update(id, (p) => {
       const edit = paste(p.edit, copied.edit, copied.groups)
       const history = [...p.history.slice(0, p.at + 1), { label: 'Paste settings', edit }]
-      return { edit, history, at: history.length - 1 }
+      return { edit, history, at: history.length - 1, stale: true }
     })
   }
 }
@@ -172,7 +172,7 @@ export function App() {
   useEffect(() => { if (view === 'library' && photoId && !chosen.includes(photoId)) setChosen([photoId]) }, [view])
 
   const { saveError, elsewhere } = useLibrary((l) => l)
-  const missing = useLibrary((l) => !l.importing && l.photos.some((p) => !p.thumb))
+  const missing = useLibrary((l) => !l.importing && l.photos.some((p) => !p.thumb || (p.stale && p.id !== session().photoId)))
   useEffect(() => { if (missing && view === 'library') void fillPreviews() }, [missing, view])
 
   useEffect(() => {

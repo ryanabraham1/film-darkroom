@@ -20,6 +20,8 @@ export interface Photo {
   shot: Shot | null
   /** The camera's preview, then the edited photo once there is one. */
   thumb: Blob | null
+  /** The edit changed while the photo was not open, so its thumbnail is of an older one. */
+  stale?: boolean
   width: number
   height: number
   rating: number

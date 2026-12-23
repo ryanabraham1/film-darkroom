@@ -477,7 +477,7 @@ async function makeThumb(loaded: Loaded, now = false) {
   const blob = await small(loaded, photo.edit, 640, 'thumb', now)
   if (!blob) return queueThumb(150)
   thumbs.set(loaded.id, key)
-  update(loaded.id, { thumb: blob })
+  update(loaded.id, { thumb: blob, stale: false })
 }
 
 /** A small JPEG of the photo with an edit, unless something more urgent is being drawn. */
@@ -574,15 +574,19 @@ export async function fillPreviews() {
   filling = true
   try {
     for (;;) {
-      const photo = library().photos.find((p) => !p.thumb && !tried.has(p.id) && p.id !== state.photoId)
+      const photo = library().photos.find((p) => (p.stale || (!p.thumb && !tried.has(p.id))) && p.id !== state.photoId)
       if (!photo) return
       tried.add(photo.id)
       const loaded = await load(photo.id).catch(() => null)
-      if (!loaded) continue
+      if (!loaded) {
+        if (photo.stale) update(photo.id, { stale: false })
+        continue
+      }
       let blob: Blob | null = null
-      while (!(blob = await small(loaded, photo.edit, 640, 'thumb'))) await new Promise((r) => setTimeout(r, 80))
+      const { edit } = photoById(photo.id) ?? photo
+      while (!(blob = await small(loaded, edit, 640, 'thumb'))) await new Promise((r) => setTimeout(r, 80))
       ;(await renderer()).unload(loaded)
-      update(photo.id, { thumb: blob, width: loaded.width, height: loaded.height })
+      update(photo.id, (p) => ({ thumb: blob, width: loaded.width, height: loaded.height, stale: p.edit !== edit }))
     }
   } catch (error) {
     console.error(error)
