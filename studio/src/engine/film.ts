@@ -49,7 +49,7 @@ export function mediumOf(film: Film): string {
 }
 
 /** The film settings as the engine's numbers, for a whole photo of `width` by `height` pixels. */
-export function filmSlots(film: Film, info: FilmInfo, width: number, height: number, headroom: number) {
+export function filmSlots(film: Film, info: FilmInfo, width: number, height: number, headroom: number, o: { seed?: number; steady?: boolean } = {}) {
   const v = new Float64Array(SLOTS.length)
   const put = (values: Partial<Record<Slot, number>>) => {
     for (const [name, value] of Object.entries(values)) v[SLOT[name as Slot]] = value as number
@@ -97,9 +97,9 @@ export function filmSlots(film: Film, info: FilmInfo, width: number, height: num
   const trim = fixedTone ? film.print + (slide ? 1 : -1) * colorStops : 0
 
   put({
-    MEDIUM: medium.kind, EXPOSURE_EV: film.ev, PUSH_PULL_STOPS: film.push, ENABLE_MTF: 1,
+    MEDIUM: medium.kind, EXPOSURE_EV: film.ev, PUSH_PULL_STOPS: film.push, ENABLE_MTF: o.steady ? 0 : 1,
     ENABLE_HALATION: film.halation > 0 ? 1 : 0, ENABLE_DIR: film.couplers > 0 ? 1 : 0, ENABLE_GRAIN: film.grain > 0 ? 1 : 0,
-    BLEACH_BYPASS: clamp(film.bleach / 100, 0, 1), FRAME_SEED: 0x46494c4d,
+    BLEACH_BYPASS: clamp(film.bleach / 100, 0, 1), FRAME_SEED: 0x46494c4d + (o.seed ?? 0),
     PRINT_EXPOSURE_EV: screenStops + rawPrint + harder * 0.45 + softer * 0.75,
     VC_MAGENTA: harder * 0.9, VC_YELLOW: softer * 0.4, CALLIER_BLEND: harder,
     PRINTER_LIGHTS_R: lights[0], PRINTER_LIGHTS_G: lights[1], PRINTER_LIGHTS_B: lights[2],
@@ -261,6 +261,10 @@ export class FilmEngine {
     headroom: number
     region?: [number, number, number, number]
     slot?: 0 | 1
+    /** Another number is another piece of film: the grain of each frame of a video. */
+    seed?: number
+    /** Color only, pixel by pixel, for a lookup table. */
+    steady?: boolean
   }): Promise<GPUTexture> {
     const { m, handle } = this
     const info = filmById(o.film.id)
@@ -269,7 +273,7 @@ export class FilmEngine {
     if (!input) throw new Error(`The film engine could not take this photo: ${this.error()}`)
     if (!m.HEAP32[this.cachedAt >> 2]) await o.fill(this.texture(input))
 
-    const { slots, medium } = filmSlots(o.film, info, o.width, o.height, o.headroom)
+    const { slots, medium } = filmSlots(o.film, info, o.width, o.height, o.headroom, o)
     this.fn('desc_reset')(handle)
     this.withString(info.id, (stock) => this.withString(medium, (print) => this.fn('desc_set_strings')(handle, stock, print)))
     if (o.sensor) {

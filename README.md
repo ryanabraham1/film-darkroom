@@ -1,4 +1,4 @@
-> **This is a personal fork.** It adds [Darkroom](studio/README.md), a full photo editor for the browser built on this film
+> **This is a personal fork.** It adds [Darkroom](studio/README.md), a photo and video editor for the browser built on this film
 > engine, with 11 more films and support for the Canon EOS R8. Use it at https://ryanabraham1.github.io/film-darkroom/.
 > It is not affiliated with Fotufilm or MUAStudio Inc. Everything below is the original project's README.
 

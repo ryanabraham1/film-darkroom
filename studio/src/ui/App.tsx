@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { GROUPS, paste, starting } from '../state/edit'
 import { addFiles, notify, openLibrary, photoById, saveAll, update, useLibrary, type Label } from '../state/library'
 import { apply, currentEdit, fillPreviews, openPhoto, renderer, session, setSession, useSession, zoomTo, type Tool } from '../state/session'
@@ -9,6 +9,9 @@ import { Grading, Left, redo, undo } from './Left'
 import { AddButton, Library } from './Library'
 import { brush, CropPanel, HealPanel, healing, MasksPanel, removeSpot } from './Tools'
 import { Filmstrip, ViewBar, Viewer } from './Viewer'
+
+/** Video is loaded only when it is opened: many people come only for photos. */
+const VideoApp = lazy(() => import('./video/VideoApp').then((m) => ({ default: m.VideoApp })))
 
 function Histogram() {
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -122,7 +125,7 @@ function About({ onClose }: { onClose: () => void }) {
         <h2>Shortcuts</h2>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px 32px' }}>{KEYS.map(([what, key]) => <span key={what} style={{ display: 'flex', justifyContent: 'space-between' }}><span className="quiet">{what}</span><span>{key}</span></span>)}</div>
         <h2 style={{ marginTop: 14 }}>About</h2>
-        <p className="quiet">Film is simulated by the open-source engine of <a href="https://fotufilm.com" target="_blank" rel="noreferrer">Fotufilm</a> (MUAStudio Inc., Apache-2.0), changed for this app. Its film profiles, and the ones added here from the makers' data sheets, are <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0</a>; Velvia 100 also uses data from <a href="https://github.com/andreavolpato/spektrafilm" target="_blank" rel="noreferrer">spektrafilm</a> by Andrea Volpato. RAW files are read by LibRaw. This app is not affiliated with Fotufilm, Kodak, Fujifilm, Ilford, Canon or any other maker named here.</p>
+        <p className="quiet">Film is simulated by the open-source engine of <a href="https://fotufilm.com" target="_blank" rel="noreferrer">Fotufilm</a> (MUAStudio Inc., Apache-2.0), changed for this app. Its film profiles, and the ones added here from the makers' data sheets, are <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0</a>; Velvia 100 also uses data from <a href="https://github.com/andreavolpato/spektrafilm" target="_blank" rel="noreferrer">spektrafilm</a> by Andrea Volpato. RAW files are read by LibRaw, and video by Mediabunny. Video's AI tools use MODNet, EdgeTAM, BiRefNet, NAFNet and RNNoise, all on this computer. This app is not affiliated with Fotufilm, Kodak, Fujifilm, Ilford, Canon or any other maker named here.</p>
         <p><a href="https://github.com/ryanabraham1/film-darkroom" target="_blank" rel="noreferrer">Source code</a> · <a href="licenses/index.html" target="_blank">Licenses</a></p>
         <div className="end"><button className="solid" autoFocus onClick={onClose}>Close</button></div>
       </div>
@@ -153,7 +156,9 @@ export function App() {
     const loose = (e: Event) => {
       // After a mouse has used them, menus and buttons give the keyboard back to the shortcuts.
       const el = e.target as HTMLElement
-      if (e.type === 'change' ? el.tagName === 'SELECT' : (e as MouseEvent).detail > 0 && el.closest('button')) (document.activeElement as HTMLElement | null)?.blur?.()
+      const used = e.type === 'change' ? (el.tagName === 'SELECT' ? el : null) : (e as MouseEvent).detail > 0 ? el.closest<HTMLElement>('button') : null
+      // Only from the control itself: a menu or a field it has just opened keeps the keyboard.
+      if (used && document.activeElement === used) used.blur()
     }
     addEventListener('change', loose)
     addEventListener('click', loose)
@@ -179,13 +184,14 @@ export function App() {
     const over = (e: DragEvent) => {
       if (!e.dataTransfer?.types.includes('Files')) return
       e.preventDefault()
-      setDropping(true)
+      setDropping(session().view !== 'video')
     }
     const leave = (e: DragEvent) => !e.relatedTarget && setDropping(false)
     const drop = (e: DragEvent) => {
       if (!e.dataTransfer?.files.length) return
       e.preventDefault()
       setDropping(false)
+      if (session().view === 'video') return
       setSession({ view: 'library' })
       void addFiles([...e.dataTransfer.files])
     }
@@ -209,6 +215,8 @@ export function App() {
       const el = e.target as HTMLElement
       const typing = (el.tagName === 'INPUT' && (el as HTMLInputElement).type !== 'range' && (el as HTMLInputElement).type !== 'checkbox') || /TEXTAREA|SELECT/.test(el.tagName)
       if (typing || document.querySelector('dialog[open]')) return
+      // Video has keys of its own.
+      if (session().view === 'video') return
       const command = e.ctrlKey || e.metaKey
       const k = e.key.toLowerCase()
       const develop = session().view === 'develop'
@@ -283,6 +291,7 @@ export function App() {
         <nav aria-label="Workspace">
           <button className="tab" aria-current={view === 'library' ? 'page' : undefined} onClick={() => setSession({ view: 'library' })}>Library</button>
           <button className="tab" aria-current={view === 'develop' ? 'page' : undefined} onClick={() => (chosen.length && !photoId ? void openPhoto(chosen[chosen.length - 1]) : setSession({ view: 'develop' }))}>Develop</button>
+          <button className="tab" aria-current={view === 'video' ? 'page' : undefined} onClick={() => setSession({ view: 'video' })}>Video</button>
         </nav>
         <div className="file">{view === 'develop' && photo && <><b>{photo.name}</b>{edited && <span>Edited</span>}</>}</div>
         <button className="icon plain" aria-label="Shortcuts and about" title="Shortcuts and about (?)" onClick={() => setOpen('about')}><Icon size={16}><circle cx="8" cy="8" r="6.500" /><path d="M6 6.300a2 2 0 1 1 2.900 1.800c-.6.3-.9.700-.9 1.400M8 11.400v.1" /></Icon></button>
@@ -290,9 +299,9 @@ export function App() {
           <button className="icon" aria-label="Undo" disabled={!photo || photo.at === 0} onClick={undo}><Icon size={16} d="M6 3 3 6l3 3M3 6h6a4 4 0 0 1 0 8H7" /></button>
           <button className="icon" aria-label="Redo" disabled={!photo || photo.at >= photo.history.length - 1} onClick={redo}><Icon size={16} d="m10 3 3 3-3 3M13 6H7a4 4 0 0 0 0 8h2" /></button>
         </span>}
-        <button className="solid" disabled={!targets.length} onClick={() => setOpen('export')}>Export</button>
+        {view !== 'video' && <button className="solid" disabled={!targets.length} onClick={() => setOpen('export')}>Export</button>}
       </header>
-      {view === 'library' ? <Library chosen={chosen} onChoose={setChosen} /> : (
+      {view === 'video' ? <Suspense fallback={<div className="empty"><p className="quiet">Opening video…</p></div>}><VideoApp /></Suspense> : view === 'library' ? <Library chosen={chosen} onChoose={setChosen} /> : (
         <div className="body">
           {tool === 'adjust' && (grading ? <Grading onClose={() => setGrading(false)} /> : <Left />)}
           <main className="main">

@@ -56,7 +56,7 @@ export class Gpu {
     })
   }
 
-  buffer(data: Float32Array | Uint32Array | Uint16Array, usage: number = GPUBufferUsage.STORAGE): GPUBuffer {
+  buffer(data: Float32Array | Uint32Array | Uint16Array | Uint8Array, usage: number = GPUBufferUsage.STORAGE): GPUBuffer {
     const buffer = this.device.createBuffer({ size: Math.ceil(data.byteLength / 4) * 4, usage: usage | GPUBufferUsage.COPY_DST })
     const bytes = data.byteLength % 4 ? new Uint8Array(Math.ceil(data.byteLength / 4) * 4) : null
     bytes?.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
@@ -76,6 +76,22 @@ export class Gpu {
     }))
     pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8))
     pass.end()
+  }
+
+  /** One dispatch over a cube of `n` a side, for shaders that work in blocks of four. */
+  run3d(encoder: GPUCommandEncoder, pipeline: GPUComputePipeline, resources: (GPUBuffer | GPUTextureView)[], n: number) {
+    const pass = encoder.beginComputePass()
+    pass.setPipeline(pipeline)
+    pass.setBindGroup(0, this.device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: resources.map((resource, binding) => ({ binding, resource: resource instanceof GPUBuffer ? { buffer: resource } : resource })),
+    }))
+    pass.dispatchWorkgroups(Math.ceil(n / 4), Math.ceil(n / 4), Math.ceil(n / 4))
+    pass.end()
+  }
+
+  writeCube(texture: GPUTexture, data: Float32Array, n: number) {
+    this.device.queue.writeTexture({ texture }, halves(data), { bytesPerRow: n * 8, rowsPerImage: n }, [n, n, n])
   }
 
   /** Half-float RGBA from ordinary floats. */

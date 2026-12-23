@@ -16,7 +16,7 @@ export type Compare = 'off' | 'before' | 'split'
 export type Zoom = 'fit' | number
 
 interface SessionState {
-  view: 'library' | 'develop'
+  view: 'library' | 'develop' | 'video'
   photoId: string | null
   status: string | null
   error: string | null
@@ -49,7 +49,7 @@ const listeners = new Set<() => void>()
 export function setSession(patch: Partial<SessionState>) {
   // A control that goes away while it is held never says it is done: keep what it had reached.
   if (('view' in patch && patch.view !== state.view) || ('tool' in patch && patch.tool !== state.tool)) keepHeld()
-  if (patch.view === 'library' && state.view === 'develop') queueThumb(0)
+  if (patch.view && patch.view !== 'develop' && state.view === 'develop') queueThumb(0)
   state = { ...state, ...patch }
   listeners.forEach((listener) => listener())
   if (['tool', 'compare', 'zoom', 'center', 'clipping', 'mask', 'overlay', 'loaded'].some((k) => k in patch)) draw()

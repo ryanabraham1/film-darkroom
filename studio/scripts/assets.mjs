@@ -1,5 +1,5 @@
 // Gathers what the app loads at run time into public/: the film engine and its shaders, the RAW decoder,
-// the film list, and the camera sensitivities. Build the engine and decoder first (see README.md).
+// the film list, and the camera sensitivities. Build the engine, decoder and denoiser first (see README.md).
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -14,6 +14,7 @@ for (const [from, to] of [['web/public/vogel', 'engine'], ['web/public/raw', 'ra
   rmSync(join(out, to), { recursive: true, force: true })
   cpSync(join(root, from), join(out, to), { recursive: true })
 }
+if (!existsSync(join(out, 'models/nafnet-sidd-32.onnx'))) throw new Error('The video denoiser is missing: run tools/build-denoise-model.py first')
 rmSync(join(out, 'engine/shaders/wgsl'), { recursive: true, force: true }) // the bundle has them all
 mkdirSync(join(out, 'data'), { recursive: true })
 
@@ -73,6 +74,10 @@ for (const [from, to] of [
   ['licenses/FILM-PROFILES.txt', 'film-profiles.txt'], ['licenses/CC-BY-SA-4.0.txt', 'film-profiles-CC-BY-SA-4.0.txt'],
   ['Sources/FotufilmCore/CameraProfiles/LICENSE', 'camera-profiles-Apache-2.0.txt'],
   ['studio/node_modules/@fontsource-variable/inter/LICENSE', 'inter-OFL-1.1.txt'], ['studio/node_modules/react/LICENSE', 'react-MIT.txt'],
+  ['studio/node_modules/mediabunny/LICENSE', 'mediabunny-MPL-2.0.txt'], ['studio/node_modules/immer/LICENSE', 'immer-MIT.txt'],
+  ['studio/node_modules/@shiguredo/rnnoise-wasm/LICENSE', 'rnnoise-wasm-Apache-2.0.txt'],
+  // These ship no license file in their packages, so copies of the originals are kept here.
+  ...readdirSync(join(studio, 'licenses')).map((file) => [`studio/licenses/${file}`, file]),
 ]) cpSync(join(root, from), join(licenses, to))
 for (const file of readdirSync(join(out, 'raw')).filter((f) => !/\.(mjs|wasm|json)$/.test(f))) cpSync(join(out, 'raw', file), join(licenses, `raw-decoder-${file}`))
 writeFileSync(join(licenses, 'index.html'), `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Licenses</title>

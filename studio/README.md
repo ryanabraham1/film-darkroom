@@ -1,7 +1,8 @@
 # Darkroom
 
-A photo editor for RAW files that runs in the browser: a library, the usual developing tools, masks, healing and
-export, with film simulated per pixel by the engine in [`film-engine`](../film-engine).
+A photo and video editor that runs in the browser. For photos: a library, the usual developing tools, masks, healing
+and export. For video: a timeline, node-based color grading and export. In both, film is simulated by the engine in
+[`film-engine`](../film-engine).
 
 **Use it:** https://ryanabraham1.github.io/film-darkroom/. It needs a browser with WebGPU: a current Chrome or Edge
 on Windows, macOS or Linux, or Safari 26. On Linux, Chrome may need `chrome://flags/#enable-unsafe-webgpu`. Photos and
@@ -34,12 +35,47 @@ At 100% and on export, the engine works on the full-size photo in tiles that mat
 - Nothing here has been compared with real rolls of film shot beside a digital camera.
 - An HDR (HEIF preview) RAW file has no JPEG to match, so its starting brightness is an estimate.
 
-Not included: AI tools, automatic perspective, lens profiles by model, panorama and HDR merging, soft proofing, video.
+Not included for photos: AI tools, automatic perspective, lens profiles by model, panorama and HDR merging, soft proofing.
+
+## Video
+
+**Edit.** Any number of video and sound tracks; trim, ripple, roll, slip, slide and blade; linked picture and sound;
+20 transitions; titles and SRT subtitles; adjustment clips; speed, speed ramps, reverse and freeze frames; placing, cropping, blend
+modes and keyframes; attaching titles, pictures and clips to something that moves in the footage; tracking marks; steadying; finding cuts. Sound has fades, crossfades, pan, a tone control and compressor for each
+track, and voice cleanup.
+
+**Color.** A graph of nodes for each clip, group and timeline, with versions and stills. Each node has wheels, tone
+ranges, exposure zones, curves, hue curves, a color warp, a channel mixer, a color key, windows that follow what is in
+them, denoising, effects, a film and a LUT. Parade, waveform, vector and level scopes.
+
+**How color is handled.** Footage is read as the numbers the camera wrote, ten-bit where the browser gives them, and
+turned from its own encoding (S-Log3, C-Log2 and 3, V-Log, LogC3 and 4, F-Log, N-Log, D-Log, Apple Log, Log3G10,
+Blackmagic, HLG, PQ, Rec. 709 and others) into one working space: Rec. 2020 with a log curve. The encoding is guessed from
+the file's name and data, and can be changed. Finished pictures go in and out through the same tone curve, so one that is
+not graded comes out as it was.
+
+**Films and LUTs.** Every film can be used on video in two ways. *Color only* develops a lattice of colors once and looks
+the picture up in it, which plays in real time. *Whole film* runs each frame through the engine, with its grain and
+halation. Films and grades are saved as `.cube` LUTs for any of the encodings above, and `.cube` LUTs from elsewhere are
+given the encoding they were made for.
+
+**AI tools** run on this computer. Cutting out people uses [MODNet](https://huggingface.co/Xenova/modnet) (Apache-2.0), a
+clicked object [EdgeTAM](https://huggingface.co/clickup/edgetam-video-onnx) with its memory (Apache-2.0), and the finest edges
+[BiRefNet](https://huggingface.co/onnx-community/BiRefNet_lite-ONNX) (MIT). These three are downloaded from Hugging Face
+the first time they are used; pictures are never sent. Denoising uses
+[NAFNet](https://github.com/megvii-research/NAFNet) (MIT), served with the app, and voices
+[RNNoise](https://github.com/xiph/rnnoise).
+
+**Limits.** Which files open and which formats can be written depends on the browser's own codecs: ProRes and camera RAW
+video do not open, and H.265 only where the computer decodes it. Export is eight-bit and standard range. Chrome on Linux
+cannot write AAC, so sound there is Opus. There is no multicam, no compositing page and no project sharing.
+Footage stays where it is on disk where the browser allows that, and it may ask for permission again after a restart.
 
 ## Build
 
 Build the engine for WebAssembly and the RAW decoder first (`film-engine/README.md`, `tools/build-raw-wasm.sh`,
-`tools/sync-web-vogel.py`), so that `web/public/vogel` and `web/public/raw` exist. Then:
+`tools/sync-web-vogel.py`), so that `web/public/vogel` and `web/public/raw` exist, and the video denoiser with
+`tools/build-denoise-model.py`. Then:
 
 ```sh
 cd studio

@@ -34,6 +34,7 @@ async function transact<T>(store: string, mode: IDBTransactionMode, work: (s: ID
 }
 
 export const all = <T>(store: string) => transact<T[]>(store, 'readonly', (s) => s.getAll())
+export const keys = (store: string) => transact<IDBValidKey[]>(store, 'readonly', (s) => s.getAllKeys())
 export const read = <T>(store: string, key: string) => transact<T | undefined>(store, 'readonly', (s) => s.get(key))
 export const write = (store: string, key: string, value: unknown) => transact(store, 'readwrite', (s) => s.put(value, key))
 export const erase = (store: string, key: string) => transact(store, 'readwrite', (s) => s.delete(key))
