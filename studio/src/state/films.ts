@@ -70,5 +70,8 @@ export const loadFilms = () =>
     const rank = (id: string) => (first.indexOf(id) + 1 || 999)
     FILMS = ((await r.json()) as FilmInfo[]).sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name))
     return FILMS
+  }).catch((error) => {
+    loaded = undefined
+    throw error
   }))
 export const filmById = (id: string | null) => FILMS.find((f) => f.id === id)

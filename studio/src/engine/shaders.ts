@@ -25,7 +25,7 @@ export const SCENE = new Layout('Scene', [
 ])
 
 export const FINISH = new Layout('Finish', [
-  'film', 'black', 'outW', 'outH', 'tileX', 'tileY', 'scale', 'depth', 'mono', 'vibrance', 'saturation', ['calibration', 9], 'shadowTint',
+  'film', 'black', ['scan', 3], 'outW', 'outH', 'tileX', 'tileY', 'scale', 'depth', 'mono', 'vibrance', 'saturation', ['calibration', 9], 'shadowTint',
   ['hue', 8], ['sat', 8], ['lum', 8], ['bw', 8], 'mixing', 'points', ['point', 64],
   ['shadowsTone', 3], ['midTone', 3], ['highTone', 3], ['allTone', 3], 'pivot', 'soft', 'grading',
   'vignette', 'vMid', 'vRound', 'vFeather', 'vHighlights', 'grain', 'grainSize', 'grainRough',
@@ -135,7 +135,9 @@ fn retouched(uv: vec2f) -> vec3f {
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= textureDimensions(target_))) { return; }
   let uv = (vec2f(id.xy) + vec2f(P.tileX, P.tileY) + 0.5) / vec2f(P.outW, P.outH);
-  let s = place(clamp(uv, vec2f(-0.05), vec2f(1.05)));
+  // Around a tile there is a margin that blurring reads. Where that runs off the picture, repeat its edge.
+  let half = 0.5 / vec2f(P.outW, P.outH);
+  let s = place(clamp(uv, half, 1.0 - half));
   var c = retouched(s);
   if (P.caRed != 0.0) { c.r = retouched(0.5 + (s - 0.5) * (1.0 + P.caRed)).r; }
   if (P.caBlue != 0.0) { c.b = retouched(0.5 + (s - 0.5) * (1.0 + P.caBlue)).b; }
@@ -328,15 +330,19 @@ fn mask(i: u32, uv: vec2f, value: f32, lab: vec3f) -> f32 {
 
   // Tone, in stops from mid gray. Broad areas move together, so detail inside them keeps its contrast.
   let ev = P.baseline + a[0];
-  let z = broad + ev + 2.474;
-  let zp = l + ev + 2.474;
-  var up = ev;
-  up += a[2] * 1.7 * smoothstep(-0.6, 3.6, z);
-  up += a[3] * 1.9 * (1.0 - smoothstep(-5.2, 0.3, z)) * smoothstep(-11.0, -6.0, z);
-  up += a[4] * 1.1 * smoothstep(0.6, 3.4, zp);
-  up += a[5] * 1.6 * (1.0 - smoothstep(-6.5, -1.6, zp));
-  let zm = mix(z, zp, 0.6);
-  up += a[1] * 0.55 * zm / (1.0 + zm * zm / 14.0);
+  // Each step works on what the last one gave and has a slope under one, so together they never turn light into
+  // darker than what was darker, however the photo's and the masks' settings add up.
+  for (var i = 1u; i < 6u; i++) { a[i] = clamp(a[i], -1.5, 1.5); }
+  let gap = l - broad;
+  var z = broad + ev + 2.474;
+  let zm = z + 0.6 * gap;
+  z += a[1] * 0.55 * zm / (1.0 + zm * zm / 14.0);
+  z += a[2] * 1.7 * smoothstep(-0.6, 3.6, z);
+  z += a[3] * 1.9 * (1.0 - smoothstep(-5.2, 0.3, z)) * smoothstep(-11.0, -6.0, z);
+  z += a[4] * 1.1 * smoothstep(0.6, 3.4, z + gap);
+  z += a[5] * 1.6 * (1.0 - smoothstep(-6.5, -1.6, z + gap));
+  let zp = z + gap;
+  var up = z - broad - 2.474;
   up += a[10] * 0.75 * clamp(l - near, -2.0, 2.0) * exp(-z * z / 22.0);
   up += a[9] * 0.9 * clamp(l - soft.y, -0.9, 0.9);
   // Sharpening, held back on halos and, with masking, on what is not an edge.
@@ -347,7 +353,7 @@ fn mask(i: u32, uv: vec2f, value: f32, lab: vec3f) -> f32 {
   up += (P.sharpen * 1.6 * edges + a[12] * 1.5) * quiet * limit * tanh(fine / limit);
   if (a[13] > 0.0) { up -= a[13] * 0.8 * (l - soft.y) * exp(-abs(l - soft.y) * 6.0); }
   c *= exp2(up);
-  if (a[8] != 0.0) { c = max(mix(vec3f(dot(c, LUMA)), c, 1.0 + a[8]), vec3f(0.0)); }
+  if (a[8] != 0.0) { c = max(mix(vec3f(dot(c, LUMA)), c, max(1.0 + a[8], 0.0)), vec3f(0.0)); }
   textureStore(target_, p, vec4f(min(c, vec3f(4096.0)), s.a));
 }`
 
@@ -398,6 +404,7 @@ fn clump(p: vec2f) -> f32 {
     let x = pow(max(TO_P3 * c, vec3f(0.0)), vec3f(${f(BASE_N)}));
     c = ${f(BASE_TOP)} * x / (x + ${f(BASE_K)});
   }
+  c *= vec3f(P.scan[0], P.scan[1], P.scan[2]);
   c = max((c - P.black) / (1.0 - P.black), vec3f(0.0));
   let m = &P.calibration;
   c = vec3f(dot(c, vec3f((*m)[0], (*m)[1], (*m)[2])), dot(c, vec3f((*m)[3], (*m)[4], (*m)[5])), dot(c, vec3f((*m)[6], (*m)[7], (*m)[8])));
@@ -450,7 +457,8 @@ fn clump(p: vec2f) -> f32 {
     L *= 1.0 + w * P.point[q + 5u] * 0.4;
   }
   // Vibrance leaves already strong colors, and skin, mostly alone.
-  let skin = exp(-pow((hue - 0.95) / 0.35, 2.0)) * 0.5;
+  let toSkin = (hue - 0.95) / 0.35;
+  let skin = exp(-toSkin * toSkin) * 0.5;
   chroma *= max(1.0 + P.vibrance * (1.0 - smoothstep(0.05, 0.28, chroma)) * (1.0 - skin * step(0.0, P.vibrance)), 0.0);
   chroma *= max(1.0 + P.saturation, 0.0);
   if (P.mono > 0.5) { chroma = 0.0; }

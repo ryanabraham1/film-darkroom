@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { GROUPS, paste, starting } from '../state/edit'
-import { addFiles, openLibrary, photoById, saveAll, update, useLibrary, type Label } from '../state/library'
+import { addFiles, notify, openLibrary, photoById, saveAll, update, useLibrary, type Label } from '../state/library'
 import { apply, currentEdit, fillPreviews, openPhoto, renderer, session, setSession, useSession, zoomTo, type Tool } from '../state/session'
 import { AdjustPanel } from './Adjust'
 import { Dialog, Icon } from './bits'
@@ -148,16 +148,30 @@ export function App() {
   useEffect(() => {
     void openLibrary()
     // The film engine is 7 MB: fetch it while the first photo is being chosen, not when the first film is.
-    renderer().then((r) => r.film()).catch((error) => setBlocked(error.message === 'no-webgpu' ? '' : error.message))
+    renderer().then((r) => void r.film().catch((error) => notify(`${error.message} Films will be tried again when one is picked.`)),
+      (error) => setBlocked(error.message === 'no-webgpu' ? '' : error.message))
+    const loose = (e: Event) => {
+      // After a mouse has used them, menus and buttons give the keyboard back to the shortcuts.
+      const el = e.target as HTMLElement
+      if (e.type === 'change' ? el.tagName === 'SELECT' : (e as MouseEvent).detail > 0 && el.closest('button')) (document.activeElement as HTMLElement | null)?.blur?.()
+    }
+    addEventListener('change', loose)
+    addEventListener('click', loose)
     const away = () => document.visibilityState === 'hidden' && saveAll()
     addEventListener('pagehide', saveAll)
     document.addEventListener('visibilitychange', away)
     return () => {
       removeEventListener('pagehide', saveAll)
+      removeEventListener('change', loose)
+      removeEventListener('click', loose)
       document.removeEventListener('visibilitychange', away)
     }
   }, [])
 
+  // Coming back from Develop, the photo that was open is the one selected.
+  useEffect(() => { if (view === 'library' && photoId && !chosen.includes(photoId)) setChosen([photoId]) }, [view])
+
+  const { saveError, elsewhere } = useLibrary((l) => l)
   const missing = useLibrary((l) => !l.importing && l.photos.some((p) => !p.thumb))
   useEffect(() => { if (missing && view === 'library') void fillPreviews() }, [missing, view])
 
@@ -234,7 +248,7 @@ export function App() {
           else brush.size = Math.min(0.4, Math.max(0.002, brush.size * by))
           setSession({ part: s.part })
         } else if (k === 'escape') s.picking ? setSession({ picking: null }) : setSession({ tool: 'adjust' })
-        else if (k === 'enter' && s.tool === 'crop') setSession({ tool: 'adjust' })
+        else if (k === 'enter' && s.tool === 'crop' && el.tagName !== 'BUTTON') setSession({ tool: 'adjust' })
         else if ((k === 'delete' || k === 'backspace') && s.tool === 'heal') removeSpot()
         else if ((k === 'arrowleft' || k === 'arrowright') && el.tagName !== 'INPUT') step(k === 'arrowleft' ? -1 : 1)
         else return
@@ -246,6 +260,14 @@ export function App() {
     return () => removeEventListener('keydown', key)
   })
 
+  if (elsewhere)
+    return (
+      <div className="app"><div className="empty"><div role="alert">
+        <h2>Darkroom is open in another tab</h2>
+        <p className="quiet">Two tabs would overwrite each other's edits, so only one can be used at a time. Your work there is saved first.</p>
+        <button className="solid" onClick={() => void openLibrary(true)}>Use it here</button>
+      </div></div></div>
+    )
   if (blocked !== null)
     return (
       <div className="app"><div className="empty"><div role="alert">
@@ -291,6 +313,7 @@ export function App() {
       {open === 'export' && <ExportDialog ids={targets} onClose={() => setOpen(null)} />}
       {open === 'copy' && targets.length > 0 && <CopyDialog id={targets[targets.length - 1]} onClose={() => setOpen(null)} />}
       {open === 'about' && <About onClose={() => setOpen(null)} />}
+      {saveError && <div className="notice" role="alert" style={{ bottom: 'auto', top: 60 }}>Your latest changes are not saved yet: {saveError} Trying again. Keep this tab open.</div>}
       {notice && <div className="notice" role="status">{notice}</div>}
       {dropping && <div className="drop">Drop to add photos</div>}
     </div>

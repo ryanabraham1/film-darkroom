@@ -47,6 +47,9 @@ let state: SessionState = {
 }
 const listeners = new Set<() => void>()
 export function setSession(patch: Partial<SessionState>) {
+  // A control that goes away while it is held never says it is done: keep what it had reached.
+  if (('view' in patch && patch.view !== state.view) || ('tool' in patch && patch.tool !== state.tool)) keepHeld()
+  if (patch.view === 'library' && state.view === 'develop') queueThumb(0)
   state = { ...state, ...patch }
   listeners.forEach((listener) => listener())
   if (['tool', 'compare', 'zoom', 'center', 'clipping', 'mask', 'overlay', 'loaded'].some((k) => k in patch)) draw()
@@ -63,13 +66,23 @@ export const renderer = () =>
     const [gpu] = await Promise.all([Gpu.create(), loadFilms()])
     gpu.onLost = () => setSession({ error: 'The graphics device stopped responding. Reload the page to go on; your edits are saved.' })
     return new Renderer(gpu)
-  })())
+  })().catch((error) => {
+    started = undefined
+    throw error
+  }))
 
 // --- Opening ------------------------------------------------------------------------------------------------------
 
 interface Cameras { models: Record<string, { curve: number; measured: boolean; like?: string }>; curves: number[][] }
 let cameras: Promise<Cameras> | undefined
-const cameraData = () => (cameras ??= fetch(new URL('data/cameras.json', document.baseURI)).then((r) => r.json()))
+const cameraData = () => 
+  (cameras ??= fetch(new URL('data/cameras.json', document.baseURI)).then((r) => {
+    if (!r.ok) throw new Error('The camera data could not be loaded. Check the connection and try again.')
+    return r.json()
+  }).catch((error) => {
+    cameras = undefined
+    throw error
+  }))
 
 /** The camera's measured response to light, if there is one for this model. */
 export async function sensorFor(make: string, model: string): Promise<{ curve: number[]; measured: boolean; like?: string } | null> {
@@ -95,37 +108,50 @@ function decode(id: string, bytes: ArrayBuffer, raw: boolean, type: string, onSt
 }
 
 /** Decodes a photo onto the GPU. The caller unloads it. */
-export async function load(id: string, onStatus: (s: string) => void = () => {}): Promise<Loaded> {
+export async function load(id: string, onStatus: (s: string) => void = () => {}, wanted = () => true, onDecode: (stop: () => void) => void = () => {}): Promise<Loaded> {
   const photo = photoById(id)
   if (!photo) throw new Error('That photo is no longer here.')
   const [r, file] = await Promise.all([renderer(), openFile(id)])
-  const decoded = await decode(id, await file.arrayBuffer(), photo.raw, photo.type, onStatus).done
+  const bytes = await file.arrayBuffer()
+  if (!wanted()) throw new Closed()
+  const work = decode(id, bytes, photo.raw, photo.type, onStatus)
+  onDecode(work.stop)
+  const decoded = await work.done
   let sensor: CameraSensor | null = null
   if (decoded.camera && photo.shot) {
     const found = await sensorFor(photo.shot.make, photo.shot.model)
     if (found) sensor = { curve: new Float32Array(found.curve), matrix: new Float32Array(decoded.camera.matrix), kelvin: decoded.camera.kelvin }
   }
+  if (!wanted()) throw new Closed()
   return r.load(id, decoded, sensor)
 }
 
 let opening = 0
+/** Ends the decoding of a photo that is no longer wanted: holding an arrow key would otherwise start dozens. */
+let stopDecoding: (() => void) | null = null
 export async function openPhoto(id: string) {
   if (state.photoId === id && (state.loaded || state.status)) return setSession({ view: 'develop' })
   const turn = ++opening
-  flushThumb()
+  keepHeld()
+  clearTimeout(thumbTimer)
+  stopDecoding?.()
+  stopDecoding = null
   const old = state.loaded
   setSession({
     view: 'develop', photoId: id, loaded: null, status: 'Opening', error: null, histogram: null, mask: null, part: null, spot: null,
     picking: null, compare: 'off', zoom: 'fit', center: [0.5, 0.5], tool: state.tool === 'crop' ? 'adjust' : state.tool,
   })
-  if (old) (await renderer()).unload(old)
+  // The last photo's thumbnail may still be owed. It is drawn from what is loaded, then that is let go.
+  if (old) void makeThumb(old, true).catch(() => {}).then(async () => (await renderer()).unload(old))
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  if (turn !== opening) return
   try {
-    const loaded = await load(id, (status) => turn === opening && setSession({ status }))
+    const loaded = await load(id, (status) => turn === opening && setSession({ status }), () => turn === opening, (stop) => (stopDecoding = stop))
     if (turn !== opening) return (await renderer()).unload(loaded)
     update(id, { width: loaded.width, height: loaded.height })
     setSession({ loaded, status: null, sheet: state.sheet + 1 })
   } catch (error) {
-    if (turn !== opening) return
+    if (turn !== opening || error instanceof Closed) return
     setSession({ status: null, error: error instanceof Error ? error.message : String(error) })
   }
 }
@@ -144,6 +170,7 @@ export function useEdit<T>(select: (e: Edit) => T): T {
 export const editChanged = () => {
   editListeners.forEach((l) => l())
   draw()
+  queueThumb(1400)
 }
 
 /** Shows an edit without adding it to the history: what a control does while it is held. */
@@ -158,6 +185,18 @@ export function apply(label: string, edit: Edit = currentEdit(), merge = false) 
   live = null
   commit(state.photoId, label, edit, merge)
   editChanged()
+}
+
+/** Lets go of what a held control was showing. */
+export function dropHeld() {
+  live = null
+}
+/** Keeps what a held control was showing, if it differs from the photo's edit. */
+function keepHeld() {
+  const held = live
+  live = null
+  const photo = held && photoById(held.id)
+  if (held && photo && JSON.stringify(held.edit) !== JSON.stringify(photo.edit)) commit(held.id, 'Adjust', held.edit)
 }
 
 export const change = (label: string, path: string, value: unknown, held = false) =>
@@ -227,7 +266,8 @@ export function draw() {
 }
 
 async function paintAll() {
-  if (painting) return
+  // Something started between asking for a frame and getting it: that must not swallow this drawing.
+  if (painting) return void (again = true)
   painting = true
   unsettled = true
   clearTimeout(settle)
@@ -359,22 +399,25 @@ async function sharpen(r: Renderer, loaded: Loaded, edit: Edit, half: 0 | 1 | 2,
   if (!p || !canvas) return false
   const g = outputSize(edit, loaded)
   const [w, h] = fitted(edit, loaded)
-  if (w >= g.width && h >= g.height) return false
+  // Below 100%, as many pixels as the screen shows, so that grain is averaged as it is on export.
+  const shown = state.zoom === 'fit' ? 1 : Math.min(1, state.zoom)
+  const [W, H] = [Math.max(1, Math.round(g.width * shown)), Math.max(1, Math.round(g.height * shown))]
+  if (w >= W && h >= H) return false
   const side = half ? canvas.clientWidth / 2 : canvas.clientWidth
   const left = half === 2 ? side : 0
-  const s = p.w / g.width
+  const s = p.w / W
   // Some more than is visible, so that a small move of the view needs nothing new.
   const pad = 160
   const seen = [Math.max(0, Math.floor((left - p.x) / s)), Math.max(0, Math.floor(-p.y / s)),
-    Math.min(g.width, Math.ceil((left + side - p.x) / s)), Math.min(g.height, Math.ceil((canvas.clientHeight - p.y) / s))]
+    Math.min(W, Math.ceil((left + side - p.x) / s)), Math.min(H, Math.ceil((canvas.clientHeight - p.y) / s))]
   if (seen[2] <= seen[0] || seen[3] <= seen[1]) return false
   const key = detailKey(edit, loaded.id)
   const had = details[which]
-  if (had?.key === key && had.region[0] <= seen[0] && had.region[1] <= seen[1] && had.region[0] + had.region[2] >= seen[2] && had.region[1] + had.region[3] >= seen[3]) return false
+  if (had?.key === key && had.full[0] === W && had.region[0] <= seen[0] && had.region[1] <= seen[1] && had.region[0] + had.region[2] >= seen[2] && had.region[1] + had.region[3] >= seen[3]) return false
   const [x0, y0] = [Math.max(0, seen[0] - pad), Math.max(0, seen[1] - pad)]
-  const region: Region = [x0, y0, Math.min(g.width, seen[2] + pad) - x0, Math.min(g.height, seen[3] + pad) - y0]
-  const texture = await r.part(`detail ${which}`, loaded, edit, g.width, g.height, region)
-  details[which] = { key, texture, region, full: [g.width, g.height] }
+  const region: Region = [x0, y0, Math.min(W, seen[2] + pad) - x0, Math.min(H, seen[3] + pad) - y0]
+  const texture = await r.part(`detail ${which}`, loaded, edit, W, H, region)
+  details[which] = { key, texture, region, full: [W, H] }
   return true
 }
 
@@ -393,7 +436,7 @@ async function settled() {
       if (!again && state.compare !== 'off') drawn = (await sharpen(r, loaded, beforeEdit(edit), state.compare === 'split' ? 1 : 0, 'before')) || drawn
       if (drawn && !again) await paintOnce()
     }
-    if (!again && state.tool !== 'crop') {
+    if (!again && state.tool !== 'crop' && canvas && state.loaded === loaded) {
       const [w, h] = fitted(edit, loaded)
       const texture = state.compare === 'before' ? await r.whole('before', loaded, beforeEdit(edit), w, h) : await r.whole('fit', loaded, edit, w, h)
       const histogram = await r.histogram(texture)
@@ -408,36 +451,41 @@ async function settled() {
     if (again) void paintAll()
     else {
       unsettled = false
-      clearTimeout(thumbTimer)
-      thumbTimer = window.setTimeout(() => void makeThumb(), 900)
       sheetTimer = window.setTimeout(() => setSession({ sheet: state.sheet + 1 }), 700)
     }
   }
 }
 
-let thumbTimer = 0
 let sheetTimer = 0
-let thumbKey = ''
-async function makeThumb() {
+let thumbTimer = 0
+/** The edit each photo's thumbnail shows, for photos drawn since the page opened. */
+const thumbs = new Map<string, string>()
+
+function queueThumb(wait: number) {
+  clearTimeout(thumbTimer)
   const { loaded } = state
-  if (!loaded || state.tool === 'crop') return
-  if (busy()) return void (thumbTimer = window.setTimeout(() => void makeThumb(), 120))
-  const edit = currentEdit()
-  const key = detailKey(edit, loaded.id)
-  if (key === thumbKey) return
-  const blob = await small(loaded, edit, 640, 'thumb').catch(() => null)
-  if (blob) {
-    thumbKey = key
-    update(loaded.id, { thumb: blob })
-  }
+  if (loaded) thumbTimer = window.setTimeout(() => void makeThumb(loaded).catch(console.error), wait)
 }
-const flushThumb = () => clearTimeout(thumbTimer)
+
+/** Draws the thumbnail anew if the edit has changed since. `now` does not wait for the view to be done. */
+async function makeThumb(loaded: Loaded, now = false) {
+  if (!now && busy()) return queueThumb(150)
+  const photo = photoById(loaded.id)
+  if (!photo) return
+  const key = JSON.stringify(photo.edit)
+  if (thumbs.get(loaded.id) === key || (photo.at === 0 && !thumbs.has(loaded.id) && photo.thumb)) return
+  const blob = await small(loaded, photo.edit, 640, 'thumb', now)
+  if (!blob) return queueThumb(150)
+  thumbs.set(loaded.id, key)
+  update(loaded.id, { thumb: blob })
+}
 
 /** A small JPEG of the photo with an edit, unless something more urgent is being drawn. */
-export async function small(loaded: Loaded, edit: Edit, long: number, bench: string): Promise<Blob | null> {
+export async function small(loaded: Loaded, edit: Edit, long: number, bench: string, now = false): Promise<Blob | null> {
   const r = await renderer()
-  if (busy()) return null
-  painting = true
+  if (!now && busy()) return null
+  const mine = !painting
+  if (mine) painting = true
   try {
     const g = geometry(edit, loaded.width, loaded.height)
     const s = Math.min(1, long / Math.max(g.width, g.height))
@@ -447,8 +495,10 @@ export async function small(loaded: Loaded, edit: Edit, long: number, bench: str
     image.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(bytes), texture.width, texture.height), 0, 0)
     return await image.convertToBlob({ type: 'image/jpeg', quality: 0.88 })
   } finally {
-    painting = false
-    if (again) void paintAll()
+    if (mine) {
+      painting = false
+      if (again) void paintAll()
+    }
   }
 }
 export const busy = () => painting || (unsettled && state.view === 'develop')
@@ -469,8 +519,15 @@ export function locate(clientX: number, clientY: number) {
 export async function sceneColor(u: number, v: number) {
   return (await renderer()).sample('fit', u, v)
 }
-export async function finishedColor(u: number, v: number) {
-  return (await renderer()).sample('fit', u, v, 'out')
+/** The finished color as point colors see it: before they, vibrance, saturation and grading have changed it. */
+export async function colorBeforePoints(u: number, v: number) {
+  const { loaded } = state
+  if (!loaded) return null
+  const edit = currentEdit()
+  const plain: Edit = { ...edit, color: { ...edit.color, vibrance: 0, saturation: 0 }, mixer: { ...edit.mixer, points: [] }, grading: neutral().grading, effects: { ...edit.effects, grain: 0 } }
+  const r = await renderer()
+  await r.whole('pick', loaded, plain, ...fitted(edit, loaded))
+  return r.sample('pick', u, v, 'out')
 }
 
 export function zoomTo(zoom: Zoom, clientX?: number, clientY?: number) {
@@ -503,6 +560,8 @@ export async function closePhotos(ids: string[]) {
   if (!state.photoId || !ids.includes(state.photoId)) return
   opening++
   const { loaded } = state
+  stopDecoding?.()
+  live = null
   setSession({ photoId: null, loaded: null, status: null, histogram: null })
   if (loaded) (await renderer()).unload(loaded)
 }

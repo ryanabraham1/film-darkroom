@@ -27,7 +27,12 @@ export function geometry(edit: Pick<Edit, 'crop' | 'transform' | 'lens'>, width:
   const { crop, transform: t } = edit
   const frame = frameSize(edit, width, height)
   const a = frame.width / frame.height
-  const rect = whole ? { x: 0, y: 0, w: 1, h: 1 } : crop
+  // A crop starts and ends on whole pixels, so that cropping alone never blends one pixel into the next.
+  const toPixels = (v: number, size: number) => Math.round(v * size) / size
+  const rect = whole ? { x: 0, y: 0, w: 1, h: 1 } : {
+    x: toPixels(crop.x, frame.width), y: toPixels(crop.y, frame.height),
+    w: Math.max(1 / frame.width, toPixels(crop.w, frame.width)), h: Math.max(1 / frame.height, toPixels(crop.h, frame.height)),
+  }
   const place = [rect.w, 0, rect.x, 0, rect.h, rect.y, 0, 0, 1]
   const center = [a, 0, -a / 2, 0, 1, -0.5, 0, 0, 1]
   const angle = (-(crop.angle + t.rotate) * Math.PI) / 180

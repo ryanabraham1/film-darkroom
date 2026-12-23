@@ -4,7 +4,7 @@ import type { Edit, Stroke } from '../state/edit'
 import { filmById } from '../state/films'
 import { P3_SRGB, type Mat3 } from './color'
 import type { Decoded } from './decode.worker'
-import { FilmEngine, type CameraSensor } from './film'
+import { FilmEngine, mediumOf, scanLight, type CameraSensor } from './film'
 import { geometry, type Geometry } from './geometry'
 import { fromHalf, type Gpu } from './gpu'
 import {
@@ -282,7 +282,7 @@ export class Renderer {
       source = film
     }
     const { color, curve, mixer, grading, effects, calibration } = edit
-    const finishKey = JSON.stringify([color, curve, mixer, grading, effects, calibration, edit.film.id])
+    const finishKey = JSON.stringify([color, curve, mixer, grading, effects, calibration, edit.film.id && [edit.film.id, mediumOf(edit.film), scanLight(edit.film)]])
     const out = this.surface(bench, 'out')
     if (bench.keys.finish !== finishKey) {
       this.finish(source, out, edit, { outW, outH, x: 0, y: 0, scale: outW / g.width, depth: 255 })

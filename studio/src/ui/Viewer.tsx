@@ -11,21 +11,37 @@ import { Icon } from './bits'
 import { FlagButtons, RatingOf } from './Library'
 import { brush, cropRatio, healing, straighten } from './Tools'
 
-type Drag = { move: (e: PointerEvent) => void; end: (e: PointerEvent) => void }
+type Drag = { move: (e: PointerEvent) => void; end: (e: PointerEvent, moved: boolean) => void }
 
-/** Follows a pointer from here until it is let go. */
-function follow(drag: Drag) {
-  const move = (e: PointerEvent) => drag.move(e)
-  const end = (e: PointerEvent) => {
+/**
+ * Follows the pointer that `from` pressed until it is let go. Other fingers are ignored, a press without movement is
+ * not a move, and if another photo is opened meanwhile the rest is dropped, so that nothing lands on that photo.
+ */
+function follow(from: { pointerId: number; clientX: number; clientY: number }, drag: Drag) {
+  const photo = session().photoId
+  let moved = false
+  const stop = () => {
     removeEventListener('pointermove', move)
     removeEventListener('pointerup', end)
     removeEventListener('pointercancel', end)
-    drag.end(e)
+  }
+  const move = (e: PointerEvent) => {
+    if (e.pointerId !== from.pointerId) return
+    if (session().photoId !== photo) return stop()
+    if (e.buttons === 0) return end(e)
+    moved ||= Math.hypot(e.clientX - from.clientX, e.clientY - from.clientY) >= 2
+    if (moved) drag.move(e)
+  }
+  const end = (e: PointerEvent) => {
+    if (e.pointerId !== from.pointerId) return
+    stop()
+    if (session().photoId === photo) drag.end(e, moved)
   }
   addEventListener('pointermove', move)
   addEventListener('pointerup', end)
   addEventListener('pointercancel', end)
 }
+const main = (e: React.PointerEvent) => e.button === 0 && e.isPrimary
 
 // --- Crop frame ---------------------------------------------------------------------------------------------------
 
@@ -35,13 +51,16 @@ function CropFrame({ p, edit }: { p: Placement; edit: Edit }) {
   const frame = frameSize(edit, loaded.width, loaded.height)
   const [x, y, w, h] = [p.x + crop.x * p.w, p.y + crop.y * p.h, crop.w * p.w, crop.h * p.h]
   const good = (c: Edit['crop']) => covered(geometry({ ...edit, crop: c }, loaded.width, loaded.height))
+  // With empty corners already showing (Transform, Lens), the frame may go anywhere.
+  const strict = good(crop)
   const start = (e: React.PointerEvent, sx: number, sy: number) => {
+    if (!main(e)) return
     e.stopPropagation()
     e.preventDefault()
     const from = { x: e.clientX, y: e.clientY }
     let last = crop
     const ratio = cropRatio(crop.aspect, crop.w, crop.h, frame.width, frame.height)
-    follow({
+    follow(e, {
       move: (m) => {
         const [dx, dy] = [(m.clientX - from.x) / p.w, (m.clientY - from.y) / p.h]
         let next = { ...crop }
@@ -49,7 +68,7 @@ function CropFrame({ p, edit }: { p: Placement; edit: Edit }) {
           next.x = Math.min(1 - crop.w, Math.max(0, crop.x + dx))
           next.y = Math.min(1 - crop.h, Math.max(0, crop.y + dy))
           // Slide along the photo's edge when only one direction is blocked.
-          if (!good(next)) next = good({ ...next, y: last.y }) ? { ...next, y: last.y } : good({ ...next, x: last.x }) ? { ...next, x: last.x } : last
+          if (strict && !good(next)) next = good({ ...next, y: last.y }) ? { ...next, y: last.y } : good({ ...next, x: last.x }) ? { ...next, x: last.x } : last
         } else {
           let [l, t, r, b] = [crop.x, crop.y, crop.x + crop.w, crop.y + crop.h]
           const min = 0.03
@@ -74,15 +93,16 @@ function CropFrame({ p, edit }: { p: Placement; edit: Edit }) {
             ;[r, b] = [l + nw, t + nh]
           }
           next = { ...crop, x: l, y: t, w: r - l, h: b - t }
-          if (!good(next)) next = last
+          if (strict && !good(next)) next = last
         }
         last = next
         preview({ ...edit, crop: next })
       },
-      end: () => apply('Crop', { ...edit, crop: last }),
+      end: () => last !== crop && apply('Crop', { ...edit, crop: last }),
     })
   }
   const spin = (e: React.PointerEvent) => {
+    if (!main(e)) return
     e.preventDefault()
     const box = (e.currentTarget as SVGElement).getBoundingClientRect()
     const [cx, cy] = [box.left + x + w / 2, box.top + y + h / 2]
@@ -93,7 +113,7 @@ function CropFrame({ p, edit }: { p: Placement; edit: Edit }) {
       d = ((d + 540) % 360) - 180
       return Math.round(Math.min(45, Math.max(-45, crop.angle + d)) * 10) / 10
     }
-    follow({ move: (m) => straighten(angle(m), true), end: (m) => straighten(angle(m), false) })
+    follow(e, { move: (m) => straighten(angle(m), true), end: (m, moved) => moved && straighten(angle(m), false) })
   }
   const grips = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]]
   const cursor = (sx: number, sy: number) => (!sx ? 'ns-resize' : !sy ? 'ew-resize' : sx === sy ? 'nwse-resize' : 'nesw-resize')
@@ -132,31 +152,36 @@ function space(p: Placement, g: Geometry): Space {
 }
 
 const Handle = ({ at, onDown, fill = '#1b1b1b', cursor = 'grab', label }: { at: [number, number]; onDown: (e: React.PointerEvent) => void; fill?: string; cursor?: string; label: string }) => (
-  <g style={{ cursor }} onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); onDown(e) }}>
+  <g style={{ cursor }} onPointerDown={(e) => { if (!main(e)) return; e.stopPropagation(); e.preventDefault(); onDown(e) }}>
     <title>{label}</title>
     <circle cx={at[0]} cy={at[1]} r="14" fill="transparent" />
     <circle cx={at[0]} cy={at[1]} r="6" fill={fill} stroke="#fff" strokeWidth="1.5" />
   </g>
 )
 
+/** Where the chosen mask and its chosen shape are. A shape that is gone gives way to the mask's first, as in the panel. */
+function chosenPart(edit: Edit, id = session().mask, partId = session().part): [number, number] {
+  const m = edit.masks.findIndex((x) => x.id === id)
+  const parts = edit.masks[m]?.parts
+  return [m, parts?.length ? Math.max(0, parts.findIndex((x) => x.id === partId)) : -1]
+}
+
 function MaskShapes({ s, edit }: { s: Space; edit: Edit }) {
   const { mask: id, part: partId } = useSession((x) => x)
-  const m = edit.masks.findIndex((x) => x.id === id)
-  const mask = edit.masks[m]
-  const i = mask ? Math.max(0, mask.parts.findIndex((x) => x.id === partId)) : -1
-  const part = mask?.parts[i]
+  const [m, i] = chosenPart(edit, id, partId)
+  const part = edit.masks[m]?.parts[i]
   if (!part || (part.kind !== 'linear' && part.kind !== 'radial')) return null
   const path = `masks.${m}.parts.${i}.shape`
-  const drag = (change: (x: number, y: number, e: PointerEvent) => number[]) => {
+  const drag = (from: React.PointerEvent, change: (x: number, y: number, e: PointerEvent) => number[]) => {
     let last = part.shape
-    follow({
+    follow(from, {
       move: (e) => {
         const to = locate(e.clientX, e.clientY)
         if (!to) return
         last = change(to.x, to.y, e)
         preview(set(edit, path, last))
       },
-      end: () => apply('Move mask', set(edit, path, last)),
+      end: () => last !== part.shape && apply('Move mask', set(edit, path, last)),
     })
   }
   if (part.kind === 'linear') {
@@ -169,9 +194,9 @@ function MaskShapes({ s, edit }: { s: Space; edit: Edit }) {
     return (
       <g fill="none" stroke="#fff" strokeWidth="1.5">
         <path d={line(a) + line(b)} /><path d={line(mid)} strokeDasharray="6 5" />
-        <Handle at={a} label="Full from here" onDown={() => drag((x, y) => [x, y, x1, y1])} />
-        <Handle at={b} label="None from here" onDown={() => drag((x, y) => [x0, y0, x, y])} />
-        <Handle at={mid} fill="#e8a33d" label="Move" onDown={() => drag((x, y) => {
+        <Handle at={a} label="Full from here" onDown={(from) => drag(from, (x, y) => [x, y, x1, y1])} />
+        <Handle at={b} label="None from here" onDown={(from) => drag(from, (x, y) => [x0, y0, x, y])} />
+        <Handle at={mid} fill="#e8a33d" label="Move" onDown={(from) => drag(from, (x, y) => {
           const [cx, cy] = [(x0 + x1) / 2, (y0 + y1) / 2]
           return [x0 + x - cx, y0 + y - cy, x1 + x - cx, y1 + y - cy]
         })} />
@@ -196,14 +221,14 @@ function MaskShapes({ s, edit }: { s: Space; edit: Edit }) {
       <path d={ring(1)} /><path d={ring(Math.max(0.02, 1 - part.feather / 100))} strokeDasharray="6 5" opacity="0.7" />
       <path d={`M${top[0]} ${top[1]}L${knob[0]} ${knob[1]}`} />
       {[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([u, v]) => (
-        <Handle key={`${u}${v}`} at={spot(u, v)} label="Resize" onDown={() => drag((x, y, e) => {
+        <Handle key={`${u}${v}`} at={spot(u, v)} label="Resize" onDown={(from) => drag(from, (x, y, e) => {
           const [a, b] = reach(x, y)
           const size = u ? Math.max(0.01, Math.abs(a)) : Math.max(0.01, Math.abs(b))
           return u ? [cx, cy, size, e.shiftKey ? (size * ry) / rx : ry, turn] : [cx, cy, e.shiftKey ? (size * rx) / ry : rx, size, turn]
         })} />
       ))}
-      <Handle at={knob} label="Turn" onDown={() => drag((x, y) => [cx, cy, rx, ry, (Math.atan2(y - cy, (x - cx) * aspect) * 180) / Math.PI + 90])} />
-      <Handle at={center} fill="#e8a33d" label="Move" onDown={() => drag((x, y) => [x, y, rx, ry, turn])} />
+      <Handle at={knob} label="Turn" onDown={(from) => drag(from, (x, y) => [cx, cy, rx, ry, (Math.atan2(y - cy, (x - cx) * aspect) * 180) / Math.PI + 90])} />
+      <Handle at={center} fill="#e8a33d" label="Move" onDown={(from) => drag(from, (x, y) => [x, y, rx, ry, turn])} />
     </g>
   )
 }
@@ -211,13 +236,14 @@ function MaskShapes({ s, edit }: { s: Space; edit: Edit }) {
 function Spots({ s, edit }: { s: Space; edit: Edit }) {
   const chosen = useSession((x) => x.spot)
   const drag = (i: number, source: boolean) => (e: React.PointerEvent) => {
+    if (!main(e)) return
     e.stopPropagation()
     e.preventDefault()
     const from = locate(e.clientX, e.clientY)
     const spot = edit.spots[i]
     setSession({ spot: spot.id })
     let last = edit
-    follow({
+    follow(e, {
       move: (m) => {
         const to = locate(m.clientX, m.clientY)
         if (!to || !from) return
@@ -261,17 +287,15 @@ function addSpot(x: number, y: number) {
   setSession({ spot: spot.id })
 }
 
-function paintStroke(first: { x: number; y: number }, erase: boolean, heights: number) {
+function paintStroke(press: React.PointerEvent, first: { x: number; y: number }, erase: boolean, heights: number) {
   const edit = currentEdit()
-  const { mask: id, part: partId } = session()
-  const m = edit.masks.findIndex((x) => x.id === id)
-  const i = edit.masks[m]?.parts.findIndex((x) => x.id === partId) ?? -1
+  const [m, i] = chosenPart(edit)
   const part = edit.masks[m]?.parts[i]
   if (part?.kind !== 'brush') return
   const stroke: Stroke = { size: brush.size / 2, feather: brush.feather, flow: brush.flow, erase, points: [first.x, first.y] }
   const next = () => set(edit, `masks.${m}.parts.${i}.strokes`, [...part.strokes, { ...stroke, points: [...stroke.points] }])
   preview(next())
-  follow({
+  follow(press, {
     move: (e) => {
       const to = locate(e.clientX, e.clientY)
       if (!to) return
@@ -340,12 +364,13 @@ export function Viewer() {
 
   const p = s.loaded && size[0] > 80 ? placement() : null
   const view = p && s.loaded ? space(p, outputSize(edit, s.loaded)) : null
-  const part = edit.masks.find((m) => m.id === s.mask)?.parts.find((x) => x.id === s.part)
+  const [maskAt, partAt] = chosenPart(edit, s.mask, s.part)
+  const part = edit.masks[maskAt]?.parts[partAt]
   const brushing = s.tool === 'masks' && part?.kind === 'brush'
   const hand = space_ || (s.zoom !== 'fit' && s.tool === 'adjust')
 
   const down = (e: React.PointerEvent) => {
-    if (e.button > 1 || !p || !s.loaded) return
+    if (e.button > 1 || !e.isPrimary || !p || !s.loaded) return
     ;(document.activeElement as HTMLElement | null)?.blur?.()
     const at = locate(e.clientX, e.clientY)
     if (!at) return
@@ -360,12 +385,12 @@ export function Viewer() {
         if (at.inside) addSpot(at.x, at.y)
         return
       }
-      if (brushing) return paintStroke(at, brush.erase !== e.altKey, view!.heights)
-      if (s.tool === 'masks' && part && (part.kind === 'linear' || part.kind === 'radial')) return place(at, part.kind)
+      if (brushing) return paintStroke(e, at, brush.erase !== e.altKey, view!.heights)
+      if (s.tool === 'masks' && part && (part.kind === 'linear' || part.kind === 'radial')) return place(e, at, part.kind)
     }
     const from = { x: e.clientX, y: e.clientY, center: s.center }
     let moved = false
-    follow({
+    follow(e, {
       move: (m) => {
         const [dx, dy] = [m.clientX - from.x, m.clientY - from.y]
         if (!moved && Math.hypot(dx, dy) < 4) return
@@ -379,13 +404,12 @@ export function Viewer() {
     })
   }
 
-  const place = (at: { x: number; y: number }, kind: 'linear' | 'radial') => {
+  const place = (press: React.PointerEvent, at: { x: number; y: number }, kind: 'linear' | 'radial') => {
     const start = currentEdit()
-    const m = start.masks.findIndex((x) => x.id === s.mask)
-    const i = start.masks[m].parts.findIndex((x) => x.id === s.part)
+    const [m, i] = chosenPart(start, s.mask, s.part)
     const a = s.loaded!.width / s.loaded!.height
     let last: Edit | null = null
-    follow({
+    follow(press, {
       move: (e) => {
         const to = locate(e.clientX, e.clientY)
         if (!to) return

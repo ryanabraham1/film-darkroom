@@ -3,7 +3,8 @@ import { apply as times, oklab } from '../engine/color'
 import { fitCrop, frameSize } from '../engine/geometry'
 import { whiteMatrix } from '../engine/settings'
 import { newMaskAdjust, newPart, set, uid, type Mask, type MaskAdjust, type MaskKind, type MaskOp, type MaskPart, type Spot } from '../state/edit'
-import { apply, change, currentEdit, preview, resetPaths, sceneColor, session, setSession, useEdit, useSession } from '../state/session'
+import { photoById } from '../state/library'
+import { apply, change, currentEdit, dropHeld, preview, resetPaths, sceneColor, session, setSession, useEdit, useSession } from '../state/session'
 import { Chips, EditSlider, Icon, Pick, Slider } from './bits'
 
 // --- Crop ---------------------------------------------------------------------------------------------------------
@@ -44,7 +45,9 @@ export function shapeCrop(aspect: string, tall?: boolean) {
 export function straighten(angle: number, held: boolean) {
   const { loaded } = session()
   if (!loaded) return
-  const edit = { ...currentEdit(), crop: { ...currentEdit().crop, angle } }
+  // From the crop as it was when the slider was taken up, or every step out would shrink it for good.
+  const from = photoById(session().photoId)?.edit ?? currentEdit()
+  const edit = { ...from, crop: { ...from.crop, angle } }
   const fitted = fitCrop(edit, loaded.width, loaded.height)
   held ? preview(fitted) : apply('Straighten', fitted)
 }
@@ -53,7 +56,23 @@ function turn(by: number) {
   const edit = currentEdit()
   const { x, y, w, h } = edit.crop
   const crop = by > 0 ? { x: 1 - y - h, y: x, w: h, h: w } : { x: y, y: 1 - x - w, w: h, h: w }
-  apply('Rotate', { ...edit, crop: { ...edit.crop, ...crop, turns: (edit.crop.turns + by + 4) % 4 } })
+  // Transform settings name directions, so they turn with the photo.
+  const { loaded } = session()
+  const t = edit.transform
+  const frame = loaded ? frameSize(edit, loaded.width, loaded.height) : { width: 1, height: 1 }
+  const a = frame.width / frame.height
+  const transform = by > 0
+    ? { ...t, horizontal: -t.vertical * a, vertical: t.horizontal * a, x: t.y, y: -t.x, aspect: -t.aspect }
+    : { ...t, horizontal: t.vertical * a, vertical: -t.horizontal * a, x: -t.y, y: t.x, aspect: -t.aspect }
+  apply('Rotate', { ...edit, transform, crop: { ...edit.crop, ...crop, turns: (edit.crop.turns + by + 4) % 4 } })
+}
+
+function flip(across: boolean) {
+  const edit = currentEdit()
+  const { crop, transform: t } = edit
+  apply('Flip', across
+    ? { ...edit, crop: { ...crop, x: 1 - crop.x - crop.w, flipX: !crop.flipX, angle: -crop.angle }, transform: { ...t, rotate: -t.rotate, horizontal: -t.horizontal, x: -t.x } }
+    : { ...edit, crop: { ...crop, y: 1 - crop.y - crop.h, flipY: !crop.flipY, angle: -crop.angle }, transform: { ...t, rotate: -t.rotate, vertical: -t.vertical, y: -t.y } })
 }
 
 export function CropPanel() {
@@ -73,8 +92,8 @@ export function CropPanel() {
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
           <button className="soft" onClick={() => turn(-1)}>Rotate left</button>
           <button className="soft" onClick={() => turn(1)}>Rotate right</button>
-          <button className="soft" aria-pressed={crop.flipX} onClick={() => change('Flip', 'crop', { ...crop, x: 1 - crop.x - crop.w, flipX: !crop.flipX, angle: -crop.angle })}>Flip across</button>
-          <button className="soft" aria-pressed={crop.flipY} onClick={() => change('Flip', 'crop', { ...crop, y: 1 - crop.y - crop.h, flipY: !crop.flipY, angle: -crop.angle })}>Flip down</button>
+          <button className="soft" aria-pressed={crop.flipX} onClick={() => flip(true)}>Flip across</button>
+          <button className="soft" aria-pressed={crop.flipY} onClick={() => flip(false)}>Flip down</button>
         </div>
         <p className="quiet" style={{ marginTop: 10 }}>{Math.round(crop.w * frame.width)} × {Math.round(crop.h * frame.height)} px. Drag outside the frame to turn the photo.</p>
         <button className="solid" style={{ marginTop: 10 }} onClick={() => setSession({ tool: 'adjust' })}>Done</button>
@@ -297,7 +316,7 @@ export function MasksPanel() {
       {mask && (
         <section className="group">
           <div className="head">
-            <input aria-label="Mask name" value={mask.name} onChange={(e) => change('Rename mask', `masks.${m}.name`, e.target.value, true)} onFocus={(e) => { e.currentTarget.dataset.was = mask.name }} onBlur={(e) => e.currentTarget.dataset.was !== mask.name && apply('Rename mask')}
+            <input aria-label="Mask name" value={mask.name} onChange={(e) => change('Rename mask', `masks.${m}.name`, e.target.value, true)} onFocus={(e) => { e.currentTarget.dataset.was = mask.name }} onBlur={(e) => (e.currentTarget.dataset.was !== mask.name ? apply('Rename mask') : dropHeld())}
               onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} style={{ background: 'none', border: 0, padding: 0, fontWeight: 600, color: 'var(--strong)', width: 180 }} />
             <button className="plain" onClick={() => change('Reset mask', `masks.${m}.adjust`, newMaskAdjust())}>Reset</button>
           </div>

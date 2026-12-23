@@ -2,7 +2,7 @@
 // taken back through the no-film curve, so that both reach the editor as scene light in linear Rec. 2020.
 // One worker per photo: ending it is what gives the decoder's memory back.
 import { analyse, type Analysis } from './analyse'
-import { P3_REC2020, cameraColor, inverseBaseCurve, srgbDecode, type CameraColor } from './color'
+import { P3_REC2020, P3_SRGB, cameraColor, inverseBaseCurve, invert, srgbDecode, type CameraColor } from './color'
 
 export interface Decoded {
   width: number
@@ -76,8 +76,9 @@ function preview(m: RawModule): Blob | null {
 
 /** The camera's own JPEG, turned the way the camera was held, at most `long` pixels. */
 async function upright(blob: Blob, flip: number | null, long: number): Promise<Blob> {
-  // A RAW file says itself how it was held; an ordinary photo says so in its own details, which the browser follows.
-  const image = await createImageBitmap(blob, { imageOrientation: flip === null ? 'from-image' : 'none' })
+  // A RAW file says itself how it was held. Some makers' previews say so too, and browsers cannot be told to ignore
+  // that, so it is taken out. An ordinary photo is turned by its own details alone.
+  const image = await createImageBitmap(flip === null ? blob : await withoutDetails(blob))
   const s = Math.min(1, long / Math.max(image.width, image.height))
   const [w, h] = [Math.round(image.width * s), Math.round(image.height * s)]
   const turned = flip === 5 || flip === 6
@@ -89,6 +90,19 @@ async function upright(blob: Blob, flip: number | null, long: number): Promise<B
   ctx.drawImage(image, -w / 2, -h / 2, w, h)
   image.close()
   return canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 })
+}
+
+async function withoutDetails(jpeg: Blob): Promise<Blob> {
+  const bytes = new Uint8Array(await jpeg.arrayBuffer())
+  const parts: BlobPart[] = [bytes.slice(0, 2)]
+  let at = 2
+  while (at + 4 < bytes.length && bytes[at] === 0xff && bytes[at + 1] !== 0xda) {
+    const size = 2 + ((bytes[at + 2] << 8) | bytes[at + 3])
+    if (bytes[at + 1] !== 0xe1) parts.push(bytes.slice(at, at + size))
+    at += size
+  }
+  parts.push(bytes.slice(at))
+  return new Blob(parts, { type: 'image/jpeg' })
 }
 
 function shrink(pixels: Uint16Array, width: number, height: number, scale: number, long: number) {
@@ -180,16 +194,27 @@ async function decodeImage(bytes: ArrayBuffer, type: string) {
   const ctx = canvas.getContext('2d', { colorSpace: 'display-p3', willReadFrequently: true })!
   ctx.drawImage(image, 0, 0)
   image.close()
-  const { data } = ctx.getImageData(0, 0, width, height, { colorSpace: 'display-p3' })
+  const { data, colorSpace } = ctx.getImageData(0, 0, width, height, { colorSpace: 'display-p3' })
   const top = inverseBaseCurve(1)
-  const scene = Float32Array.from({ length: 256 }, (_, v) => inverseBaseCurve(srgbDecode(v / 255)))
   const scale = top / 65535
   const pixels = new Uint16Array(width * height * 3)
   const m = P3_REC2020.map((v) => v / scale)
+  // The no-film curve works on Display P3, so it is undone there. A browser without P3 canvases hands over sRGB.
+  const wide = colorSpace === 'display-p3'
+  const toP3 = invert(P3_SRGB)!
+  const linear = Float32Array.from({ length: 256 }, (_, v) => srgbDecode(v / 255))
+  const direct = linear.map(inverseBaseCurve)
+  const fine = wide ? direct : Float32Array.from({ length: 4097 }, (_, v) => inverseBaseCurve(v / 4096))
   for (let i = 0, o = 0; i < data.length; i += 4, o += 3) {
-    const r = scene[data[i]]
-    const g = scene[data[i + 1]]
-    const b = scene[data[i + 2]]
+    let r = direct[data[i]]
+    let g = direct[data[i + 1]]
+    let b = direct[data[i + 2]]
+    if (!wide) {
+      const [x, y, z] = [linear[data[i]], linear[data[i + 1]], linear[data[i + 2]]]
+      r = fine[Math.round(Math.max(0, toP3[0] * x + toP3[1] * y + toP3[2] * z) * 4096)]
+      g = fine[Math.round(Math.max(0, toP3[3] * x + toP3[4] * y + toP3[5] * z) * 4096)]
+      b = fine[Math.round(Math.max(0, toP3[6] * x + toP3[7] * y + toP3[8] * z) * 4096)]
+    }
     pixels[o] = Math.min(65535, Math.max(0, m[0] * r + m[1] * g + m[2] * b))
     pixels[o + 1] = Math.min(65535, Math.max(0, m[3] * r + m[4] * g + m[5] * b))
     pixels[o + 2] = Math.min(65535, Math.max(0, m[6] * r + m[7] * g + m[8] * b))

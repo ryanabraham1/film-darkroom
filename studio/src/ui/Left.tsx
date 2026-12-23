@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { neutral, paste, uid, type Edit, type Wheel } from '../state/edit'
 import { FILMS, filmById, type FilmInfo, type FilmKind } from '../state/films'
 import { goTo, photoById, savePresets, thumbUrl, update, useLibrary, type Preset } from '../state/library'
-import { apply, busy, change, currentEdit, editChanged, resetPaths, session, small, useEdit, useSession } from '../state/session'
+import { apply, busy, change, currentEdit, dropHeld, editChanged, resetPaths, session, small, useEdit, useSession } from '../state/session'
 import { Chips, EditSlider, Icon } from './bits'
 
 // --- Films --------------------------------------------------------------------------------------------------------
@@ -204,6 +204,7 @@ function History({ id }: { id: string }) {
 }
 
 export function step_(id: string, at: number) {
+  dropHeld()
   goTo(id, at)
   editChanged()
 }
@@ -229,9 +230,10 @@ function ColorWheel({ range, name }: { range: (typeof RANGES)[number][0]; name: 
       <span style={{ color: 'var(--strong)', fontWeight: 500 }}>{name}</span>
       <div className="wheel" tabIndex={0} role="slider" aria-label={`${name} color`} aria-valuenow={wheel.saturation} aria-valuetext={`Hue ${wheel.hue}, saturation ${wheel.saturation}`}
         onDoubleClick={() => put({ ...wheel, hue: 0, saturation: 0 }, false)}
-        onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); held.current = true; put(at(e), true) }}
+        onPointerDown={(e) => { if (e.button || !e.isPrimary) return; e.currentTarget.setPointerCapture(e.pointerId); held.current = true; put(at(e), true) }}
         onPointerMove={(e) => held.current && put(at(e), true)}
         onPointerUp={(e) => { if (held.current) { held.current = false; put(at(e), false) } }}
+        onLostPointerCapture={() => { if (held.current) { held.current = false; put(currentEdit().grading[range], false) } }}
         onKeyDown={(e) => {
           const d = { ArrowUp: [0, 5], ArrowDown: [0, -5], ArrowLeft: [5, 0], ArrowRight: [-5, 0] }[e.key]
           if (!d) return

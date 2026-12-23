@@ -38,7 +38,7 @@ export function Slider({ label, value, min, max, step = 1, places = 0, unit = ''
   }
   const shown = typed ? String(typed.value) : value.toFixed(places)
   const type = () => {
-    const v = Number((typing ?? '').replace('−', '-').replace(/[^\d.+-]/g, ''))
+    const v = parseFloat((typing ?? '').replace('−', '-').replace(',', '.').replace(/[^\d.-]/g, ''))
     // A field that was only visited changes nothing.
     if (typing !== null && typing !== shown && typing.trim() && Number.isFinite(v)) onDone(Math.min(max, Math.max(min, typed ? typed.read(v) : v)))
     setTyping(null)
@@ -60,7 +60,12 @@ export function Slider({ label, value, min, max, step = 1, places = 0, unit = ''
       <input
         type="text" inputMode="decimal" aria-label={`${label}, exact value`} disabled={disabled}
         value={typing ?? text ?? `${signed(value, places, min < 0)}${unit}`}
-        onFocus={(e) => { setTyping(shown); requestAnimationFrame(() => e.target.select?.()) }}
+        onFocus={(e) => {
+          const field = e.target
+          setTyping(shown)
+          // Selecting also takes the focus, so not if it has moved on by then.
+          requestAnimationFrame(() => document.activeElement === field && field.select())
+        }}
         onChange={(e) => setTyping(e.target.value)} onBlur={type}
         onKeyDown={(e) => {
           if (e.key === 'Enter') e.currentTarget.blur()

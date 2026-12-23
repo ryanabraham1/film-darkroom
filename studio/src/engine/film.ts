@@ -88,7 +88,7 @@ export function filmSlots(film: Film, info: FilmInfo, width: number, height: num
   const fixedTone = !mono && (medium.kind === MEDIUM.print || medium.kind === MEDIUM.paper)
   const enlarged = medium.kind === MEDIUM.paper || medium.kind === MEDIUM.multigrade
   const colorStops = filtered ? light[0] / LOG10_2 : 0
-  const screenStops = onScreen || medium.kind === MEDIUM.labScan ? film.print : 0
+  const screenStops = onScreen ? film.print : 0
   // Where the engine does not solve the print's exposure itself, a stop of mid gray is a third of one of printing light.
   const rawPrint = fixedTone ? 0 : (enlarged ? -film.print / 3 : 0) + colorStops
   // Paper contrast is set as in a darkroom: magenta light for harder, yellow for softer, with the exposure to match.
@@ -137,6 +137,21 @@ export function filmSlots(film: Film, info: FilmInfo, width: number, height: num
     PRINT_HDR_SHOULDER: 0.5, PRINT_HDR_HIGHLIGHT_CHROMA: 0.65, EMULSION_GLOW_SCALE: 1, OUTPUT_SOFTNESS_SCALE: 1,
   })
   return { slots: v, medium: medium.id }
+}
+
+/**
+ * Light through the film for ways of seeing it that the engine gives no exposure or color of their own: a slide or
+ * negative on a light box, and the two scanners. Brightness in stops, colors in CC units off the opposite light.
+ */
+export function scanLight(film: Film): [number, number, number] {
+  const info = filmById(film.id)
+  if (!info) return [1, 1, 1]
+  const { kind } = mediumKind(info, mediumOf(film))
+  const slide = info.kind === 'slide'
+  const colorless = kind === MEDIUM.direct || kind === MEDIUM.labScan || kind === MEDIUM.telecine || (kind === MEDIUM.digital && slide)
+  const unlit = kind === MEDIUM.labScan || kind === MEDIUM.telecine || (kind === MEDIUM.direct && !slide)
+  const cc = colorless && info.kind !== 'bw' ? [film.cyan, film.magenta, film.yellow] : [0, 0, 0]
+  return cc.map((v) => 2 ** (unlit ? film.print : 0) * 10 ** (-v * 0.012)) as [number, number, number]
 }
 
 export class FilmEngine {

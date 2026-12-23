@@ -7,7 +7,7 @@ import { autoLight, curveThrough, regionCurve, whiteForGray, whiteOf } from '../
 import { neutral, set, starting, type CurveChannel, type Point, type PointColor, type WhiteBalanceMode } from '../state/edit'
 import { FORMATS, MEDIA, family, filmById, mediumName, usualMedium } from '../state/films'
 import { photoById } from '../state/library'
-import { apply, change, currentEdit, finishedColor, preview, resetPaths, sceneColor, session, setSession, useEdit, useSession } from '../state/session'
+import { apply, change, currentEdit, colorBeforePoints, preview, resetPaths, sceneColor, session, setSession, useEdit, useSession } from '../state/session'
 import { Chips, EditSlider, Fold, Pick, Slider, signed } from './bits'
 
 function FilmPanel() {
@@ -236,7 +236,7 @@ function pickPoint() {
     picking: {
       hint: 'Click a color in the photo to change',
       pick: async (u, v) => {
-        const c = await finishedColor(u, v)
+        const c = await colorBeforePoints(u, v)
         if (!c) return
         const lab = oklab(times(P3_REC2020, c.map(srgbDecode)))
         const point: PointColor = { l: lab[0], c: Math.hypot(lab[1], lab[2]), h: Math.atan2(lab[2], lab[1]), hue: 0, saturation: 0, luminance: 0, range: 40 }

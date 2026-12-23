@@ -6,7 +6,7 @@ import {
   type CameraColor, type Mat3, type Vec3,
 } from './color'
 import type { Analysis } from './analyse'
-import { mediumOf } from './film'
+import { mediumOf, scanLight } from './film'
 import type { Geometry } from './geometry'
 import { ADJUST, FINISH, MASK_STRIDE, PART_STRIDE, PLACE, SCENE } from './shaders'
 
@@ -60,12 +60,13 @@ export function whiteMatrix(edit: Edit, photo: PhotoFacts): Mat3 {
 }
 
 export function placeParams(edit: Edit, g: Geometry, o: { outW: number; outH: number; x: number; y: number; perPixel: number }) {
-  const identity = g.k === 0 && [1, 2, 3, 5, 6, 7].every((i) => (i === 2 || i === 5) || Math.abs(g.matrix[i]) < 1e-9)
+  // How many photo pixels one finished pixel spans, with Transform's scale counted in.
+  const spans = (o.perPixel * 100) / edit.transform.scale
   return PLACE.pack({
-    matrix: g.matrix, k: g.k, aspect: g.aspect, lod: Math.max(0, Math.log2(o.perPixel) - 0.25), outW: o.outW, outH: o.outH,
+    matrix: g.matrix, k: g.k, aspect: g.aspect, lod: Math.max(0, Math.log2(spans) - 0.25), outW: o.outW, outH: o.outH,
     tileX: o.x, tileY: o.y, vignette: (edit.lens.vignette / 100) * 2, midpoint: edit.lens.midpoint / 100,
     caRed: edit.lens.red * 0.00002, caBlue: edit.lens.blue * 0.00002, spots: edit.spots.length,
-    cubic: o.perPixel < 1.01 && !identity ? 1 : 0,
+    cubic: spans < 1.01 ? 1 : 0,
   })
 }
 
@@ -150,16 +151,22 @@ export function curveThrough(points: Point[]): (x: number) => number {
   }
 }
 
-/** The four region sliders as a curve: each lifts its stretch of tones by up to about a sixth. */
+/** The four region sliders as a curve. Each bends what the last one gave, by little enough that it never folds back. */
 export function regionCurve(c: Edit['curve']): (x: number) => number {
   const [a, b, d] = c.splits
-  const bump = (x: number, lo: number, peak: number, hi: number) =>
-    x <= lo || x >= hi ? 0 : x < peak ? Math.sin(((x - lo) / (peak - lo)) * Math.PI / 2) ** 2 : Math.cos(((x - peak) / (hi - peak)) * Math.PI / 2) ** 2
-  return (x) => {
-    const y = x + (0.16 * (c.shadows * bump(x, 0, a * 0.55, b) + c.darks * bump(x, a * 0.3, (a + b) / 2, d)
-      + c.lights * bump(x, a, (b + d) / 2, d + (1 - d) * 0.7) + c.highlights * bump(x, b, d + (1 - d) * 0.45, 1))) / 100
-    return Math.min(1, Math.max(0, y))
+  const bend = (amount: number, lo: number, peak: number, hi: number) => {
+    const most = Math.min(0.16, 0.9 * (2 / Math.PI) * Math.min(peak - lo, hi - peak))
+    return (x: number) => {
+      if (x <= lo || x >= hi) return x
+      const t = x < peak ? (x - lo) / (peak - lo) : (hi - x) / (hi - peak)
+      return x + (most * amount) / 100 * Math.sin((t * Math.PI) / 2) ** 2
+    }
   }
+  const steps = [
+    bend(c.shadows, 0, a * 0.55, b), bend(c.darks, a * 0.3, (a + b) / 2, d),
+    bend(c.lights, a, (b + d) / 2, d + (1 - d) * 0.7), bend(c.highlights, b, d + (1 - d) * 0.45, 1),
+  ]
+  return (x) => steps.reduce((v, step) => step(v), x)
 }
 
 export function curveTable(c: Edit['curve']): Float32Array {
@@ -221,7 +228,7 @@ export function finishParams(edit: Edit, o: { outW: number; outH: number; x: num
   const mono = color.treatment === 'bw'
   const wheels = [g.shadows, g.midtones, g.highlights, g.global]
   return FINISH.pack({
-    film: edit.film.id ? 1 : 0, black: edit.film.id && mediumOf(edit.film) === 'vc_bw_multigrade' ? 0.0125 : 0, outW: o.outW, outH: o.outH, tileX: o.x, tileY: o.y, scale: o.scale, depth: o.depth,
+    film: edit.film.id ? 1 : 0, scan: scanLight(edit.film), black: edit.film.id && mediumOf(edit.film) === 'vc_bw_multigrade' ? 0.0125 : 0, outW: o.outW, outH: o.outH, tileX: o.x, tileY: o.y, scale: o.scale, depth: o.depth,
     mono: mono ? 1 : 0, vibrance: color.vibrance / 100, saturation: color.saturation / 100,
     calibration: calibration(edit.calibration), shadowTint: edit.calibration.shadowTint / 100,
     hue: hundredths(mixer.hue), sat: hundredths(mixer.saturation), lum: hundredths(mixer.luminance), bw: hundredths(mixer.bw),

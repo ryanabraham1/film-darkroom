@@ -58,8 +58,10 @@ export function ExportDialog({ ids, onClose }: { ids: string[]; onClose: () => v
           const blob = await exportPhoto(r, loaded, photoById(photo.id) ?? photo, o, (part) => setWork({ index, part }), () => stopped.current)
           if (stopped.current) throw new Stopped()
           let name = fileName(photo, o, index)
-          for (let n = 2; names.has(name); n++) name = fileName(photo, o, index).replace(/(\.[^.]+)$/, `-${n}$1`)
-          names.add(name)
+          // Never in place of a file that is there already: it may be the original.
+          const taken = async (x: string) => names.has(x.toLowerCase()) || (!!folder && (await folder.getFileHandle(x).then(() => true, (e) => (e as Error).name !== 'NotFoundError')))
+          for (let n = 2; await taken(name); n++) name = fileName(photo, o, index).replace(/(\.[^.]+)$/, `-${n}$1`)
+          names.add(name.toLowerCase())
           if (folder) {
             const stream = await (await folder.getFileHandle(name, { create: true })).createWritable()
             await stream.write(blob)

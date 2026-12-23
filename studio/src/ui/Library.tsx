@@ -63,21 +63,34 @@ export function Library({ chosen, onChoose }: { chosen: string[]; onChoose: (ids
     return list.sort(by[sort])
   }, [photos, place, sort, stars, flag, label, film, find])
   const films = [...new Set(photos.map((p) => p.edit.film.id ?? 'none'))]
+  // What a filter hides must not stay selected, or Delete would act on photos nobody can see.
+  useEffect(() => {
+    const seen = chosen.filter((id) => shown.some((p) => p.id === id))
+    if (seen.length !== chosen.length) onChoose(seen)
+  }, [shown, chosen])
   const filtered = stars > 0 || flag !== 'any' || label !== 'any' || film !== 'any' || find !== ''
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (/INPUT|SELECT|TEXTAREA/.test((e.target as HTMLElement).tagName) || document.querySelector('dialog[open]')) return
+      const target = e.target as HTMLElement
+      if (/INPUT|SELECT|TEXTAREA/.test(target.tagName) || document.querySelector('dialog[open]')) return
+      const tile = target.closest<HTMLElement>('.photo')?.id.slice(6)
+      if (e.key === 'Enter' && !/BUTTON|A/.test(target.tagName) && (tile || chosen.length)) return void openPhoto(tile ?? chosen[chosen.length - 1])
+      if (e.key === ' ' && tile && target.classList.contains('photo')) {
+        e.preventDefault()
+        return onChoose(chosen.includes(tile) ? chosen.filter((x) => x !== tile) : [...chosen, tile])
+      }
       const i = shown.findIndex((p) => p.id === chosen[chosen.length - 1])
       const columns = getComputedStyle(document.querySelector('.grid') ?? document.body).gridTemplateColumns.split(' ').length
       const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns }[e.key]
       if (step && shown.length) {
         const next = shown[Math.min(shown.length - 1, Math.max(0, i < 0 ? 0 : i + step))]
         onChoose(e.shiftKey ? [...new Set([...chosen, next.id])] : [next.id])
-        document.getElementById(`photo-${next.id}`)?.scrollIntoView({ block: 'nearest' })
+        const el = document.getElementById(`photo-${next.id}`)
+        el?.focus({ preventScroll: true })
+        el?.scrollIntoView({ block: 'nearest' })
         e.preventDefault()
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && chosen.length) setAsking(true)
-      else if (e.key === 'Enter' && chosen.length) void openPhoto(chosen[chosen.length - 1])
       else if ((e.metaKey || e.ctrlKey) && e.key === 'a') {
         onChoose(shown.map((p) => p.id))
         e.preventDefault()
@@ -159,7 +172,7 @@ export function Library({ chosen, onChoose }: { chosen: string[]; onChoose: (ids
       {asking && (
         <Dialog label="Remove photos" onClose={() => setAsking(false)}>
           <div className="box" style={{ width: 420 }}>
-            <h2>Remove {chosen.length === 1 ? 'this photo' : `${chosen.length} photos`}?</h2>
+            <h2>Remove {chosen.length === 1 ? photos.find((p) => p.id === chosen[0])?.name ?? 'this photo' : `${chosen.length} photos`}?</h2>
             <p className="quiet">This deletes the copy in this browser and its edits, and can't be undone. The file you added it from is not touched.</p>
             <div className="end"><button className="soft" autoFocus onClick={() => setAsking(false)}>Keep</button>
               <button className="solid" onClick={() => { void remove(chosen); onChoose([]); setAsking(false); void closePhotos(chosen) }}>Remove</button></div>

@@ -44,9 +44,13 @@ interface State {
   ready: boolean
   importing: { done: number; total: number } | null
   notice: string | null
+  /** Why changes are not reaching storage, while they are not. */
+  saveError: string | null
+  /** Another tab has the photos. */
+  elsewhere: boolean
 }
 
-let state: State = { photos: [], presets: [], ready: false, importing: null, notice: null }
+let state: State = { photos: [], presets: [], ready: false, importing: null, notice: null, saveError: null, elsewhere: false }
 const listeners = new Set<() => void>()
 const change = (patch: Partial<State>) => {
   state = { ...state, ...patch }
@@ -64,23 +68,67 @@ export function notify(notice: string | null) {
   if (notice) noticeTimer = window.setTimeout(() => change({ notice: null }), 6000)
 }
 
-const saves = new Map<string, number>()
+/** Photos with changes not yet in storage, and the timer that will write each. */
+const unsaved = new Map<string, number>()
+
+async function flush(id: string) {
+  clearTimeout(unsaved.get(id))
+  const photo = photoById(id)
+  if (!photo || state.elsewhere) return void unsaved.delete(id)
+  try {
+    await db.write('photos', id, photo)
+    if (photoById(id) === photo) unsaved.delete(id)
+    if (state.saveError && !unsaved.size) change({ saveError: null })
+  } catch (error) {
+    // Stay on the list and try again: the photo on screen is the only place this change exists.
+    change({ saveError: error instanceof Error ? error.message : String(error) })
+    unsaved.set(id, window.setTimeout(() => void flush(id), 4000))
+  }
+}
+
 /** Writes a photo a moment from now, once however often it changes in between. */
 function save(id: string) {
-  clearTimeout(saves.get(id))
-  saves.set(id, window.setTimeout(() => {
-    saves.delete(id)
-    const photo = photoById(id)
-    if (photo) db.write('photos', id, photo).catch((error) => notify(`Could not save ${photo.name}: ${error?.message ?? error}`))
-  }, 400))
+  clearTimeout(unsaved.get(id))
+  unsaved.set(id, window.setTimeout(() => void flush(id), 300))
 }
-export function saveAll() {
-  for (const id of [...saves.keys()]) {
-    clearTimeout(saves.get(id))
-    saves.delete(id)
-    const photo = photoById(id)
-    if (photo) void db.write('photos', id, photo)
+export const saveAll = () => Promise.all([...unsaved.keys()].map(flush))
+
+// --- One tab at a time --------------------------------------------------------------------------------------------
+// Each tab holds every photo's record in memory and writes it whole, so two at once would undo each other's work.
+
+const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('darkroom')
+let release: (() => void) | null = null
+channel?.addEventListener('message', async ({ data }) => {
+  if (data !== 'hand over' || !release) return
+  await saveAll()
+  change({ elsewhere: true })
+  release()
+  release = null
+})
+
+/** Makes this the tab that may change photos. Without `take`, only if no other tab is. */
+async function claim(take: boolean): Promise<boolean> {
+  if (!navigator.locks) return true
+  if (release) return true
+  const hold = (options: LockOptions) => new Promise<boolean>((resolve) => {
+    navigator.locks.request('darkroom', options, (lock) => {
+      if (!lock) return resolve(false)
+      resolve(true)
+      return new Promise<void>((done) => (release = done))
+    }).catch(() => {
+      // Another tab gave up waiting and took over.
+      release = null
+      change({ elsewhere: true })
+      resolve(false)
+    })
+  })
+  if (!take) return hold({ ifAvailable: true })
+  channel?.postMessage('hand over')
+  for (let i = 0; i < 30; i++) {
+    if (await hold({ ifAvailable: true })) return true
+    await new Promise((r) => setTimeout(r, 100))
   }
+  return hold({ steal: true })
 }
 
 export function update(id: string, patch: Partial<Photo> | ((p: Photo) => Partial<Photo>)) {
@@ -88,7 +136,8 @@ export function update(id: string, patch: Partial<Photo> | ((p: Photo) => Partia
   save(id)
 }
 
-export async function openLibrary() {
+export async function openLibrary(take = false) {
+  if (!(await claim(take))) return change({ elsewhere: true })
   try {
     const [photos, presets] = await Promise.all([db.all<Photo>('photos'), db.read<Preset[]>('settings', 'presets')])
     photos.sort((a, b) => b.added - a.added || a.name.localeCompare(b.name))
@@ -96,7 +145,7 @@ export async function openLibrary() {
       photos: photos.map((p) => ({
         ...p, edit: revive(p.edit), history: p.history.map((s) => ({ ...s, edit: revive(s.edit) })),
       })),
-      presets: presets ?? [], ready: true,
+      presets: presets ?? [], ready: true, elsewhere: false,
     })
   } catch (error) {
     change({ ready: true })
@@ -144,6 +193,7 @@ export async function addFiles(files: File[]): Promise<Photo[]> {
       added.push(photo)
       change({ photos: [...state.photos, photo].sort((a, b) => b.added - a.added) })
     } catch (error) {
+      await db.dropFile(id).catch(() => {})
       failed.push(`${file.name}: ${error instanceof Error ? error.message : error}`)
       worker.terminate()
       worker = new Worker(new URL('../engine/decode.worker.ts', import.meta.url), { type: 'module' })
@@ -159,26 +209,15 @@ export async function addFiles(files: File[]): Promise<Photo[]> {
 export async function remove(ids: string[]) {
   change({ photos: state.photos.filter((p) => !ids.includes(p.id)) })
   await Promise.all(ids.map(async (id) => {
-    clearTimeout(saves.get(id))
-    saves.delete(id)
+    clearTimeout(unsaved.get(id))
+    unsaved.delete(id)
     await Promise.all([db.erase('photos', id), db.dropFile(id)])
   }))
 }
 
-/** A second version of a photo, with its own edit and its own copy of the file. */
-export async function duplicate(id: string): Promise<Photo | undefined> {
-  const photo = photoById(id)
-  if (!photo) return
-  const copy: Photo = { ...photo, id: uid() + uid(), added: photo.added - 0.001, history: [{ label: 'Copied', edit: photo.edit }], at: 0, snapshots: [] }
-  await db.keepFile(copy.id, await db.openFile(id))
-  await db.write('photos', copy.id, copy)
-  change({ photos: [...state.photos, copy].sort((a, b) => b.added - a.added) })
-  return copy
-}
-
 export function savePresets(presets: Preset[]) {
   change({ presets })
-  void db.write('settings', 'presets', presets)
+  db.write('settings', 'presets', presets).catch((error) => notify(`The preset could not be kept: ${error?.message ?? error}`))
 }
 
 const LIMIT = 100

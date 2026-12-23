@@ -150,3 +150,29 @@ test('film and camera lists are complete', { skip: !existsSync(new URL('../publi
   assert.equal(models['canon eos r8'].measured, false)
   assert.ok(curves.every((c) => c.length === 243 && c.every((v) => v >= 0)))
 })
+
+test('the region sliders never fold the curve back', () => {
+  for (const [shadows, darks, lights, highlights] of [[100, -100, 100, -100], [-100, 100, -100, 100], [-100, 0, 0, 0], [0, 0, 0, 100], [100, 100, 100, 100]]) {
+    const f = regionCurve({ ...neutral().curve, shadows, darks, lights, highlights })
+    for (let i = 1; i <= 1000; i++) assert.ok(f(i / 1000) >= f((i - 1) / 1000) - 1e-9 && f(i / 1000) <= 1)
+  }
+})
+
+test('a turned or flipped photo keeps its Transform', () => {
+  // The same rule as `turn` in ui/Tools.tsx: a quarter turn of the finished picture, not a different correction.
+  const edit = neutral()
+  Object.assign(edit.transform, { vertical: 30, horizontal: -20, rotate: 4, aspect: 25, scale: 120, x: 8, y: -5 })
+  const before = geometry(edit, 6000, 4000)
+  const t = edit.transform
+  const a = 1.5
+  const turned = { ...edit, crop: { ...edit.crop, turns: 1 }, transform: { ...t, horizontal: -t.vertical * a, vertical: t.horizontal * a, x: t.y, y: -t.x, aspect: -t.aspect } }
+  const flipped = { ...edit, crop: { ...edit.crop, flipX: true, angle: -0 }, transform: { ...t, rotate: -t.rotate, horizontal: -t.horizontal, x: -t.x } }
+  const after = geometry(turned, 6000, 4000)
+  const mirror = geometry(flipped, 6000, 4000)
+  for (const [u, v] of [[0.1, 0.2], [0.7, 0.9], [0.5, 0.5]]) {
+    const want = toSource(before, v, 1 - u)
+    toSource(after, u, v).forEach((x, i) => near(x, want[i], 1e-9))
+    const same = toSource(before, 1 - u, v)
+    toSource(mirror, u, v).forEach((x, i) => near(x, same[i], 1e-9))
+  }
+})

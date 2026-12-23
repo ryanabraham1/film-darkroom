@@ -122,7 +122,7 @@ function describe(photo: Photo, film: string | undefined): { main: Tag[]; exif: 
   const exif: Tag[] = []
   if (film) main.push([0x010e, 2, `Developed on ${film}`])
   if (!s) return { main, exif }
-  const ratio = (v: number): [number, number] => (v < 1 ? [1, Math.max(1, Math.round(1 / v))] : [Math.round(v * 100), 100])
+  const ratio = (v: number): [number, number] => (v < 0.3 ? [1, Math.max(1, Math.round(1 / v))] : [Math.round(v * 100), 100])
   if (s.make) main.push([0x010f, 2, s.make])
   if (s.model) main.push([0x0110, 2, s.model])
   if (s.taken > 0) {
