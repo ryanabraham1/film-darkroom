@@ -405,6 +405,9 @@ void printUsage() {
               << "  --camera-matrix <m0,...,m8>      Optional 3x3 row-major camera->Rec.2020 matrix for Tier 1B Mode 2\n"
               << "  --match-wb 0|1                   Match scene illuminant to stock reference (default: 0 = D65)\n"
               << "  --print-tone 0|1|3               Print tone mode: 0=off, 1=global, 3=fixed (default: 0)\n"
+              << "  --shoulder-protect <0..1>        How far print tone holds highlights back; 0 = the paper's own (default: 1)\n"
+              << "  --shadow-open <0..1>             How far print tone opens shadows; 0 = the paper's own (default: 1)\n"
+              << "  --black-point -1|0|1             Black point compensation of prints: automatic, off, on (default: -1)\n"
               << "  --print-rolloff log|sqrt|asinh|c2sqrt|rational  Optical print roll-off curve (default: log)\n"
               << "  --delivery-intent legacy|sdr|hdr Display delivery intent (default: sdr when --print-tone != 0)\n"
               << "  --shadow-detail <0..1>           Print shadow detail opening (default: 0)\n"
@@ -650,6 +653,14 @@ int main(int argc, char** argv) {
             if (!deliveryIntentExplicit && cfg.print_tone.mode != PrintToneMode::Off) {
                 cfg.display.delivery_intent = DisplayDeliveryIntent::SDRBounded;
             }
+        } else if (a == "--shoulder-protect") {
+            if (!requireVal(val) || !parseF32(a, val, cfg.print_tone.shoulder_protect)) return 2;
+        } else if (a == "--shadow-open") {
+            if (!requireVal(val) || !parseF32(a, val, cfg.print_tone.shadow_open)) return 2;
+        } else if (a == "--black-point") {
+            if (!requireVal(val)) return 2;
+            if (val != "-1" && val != "0" && val != "1") { std::cerr << "Error: --black-point expects -1, 0 or 1\n"; return 2; }
+            cfg.print_tone.bpc_mode = std::stoi(val);
         } else if (a == "--print-rolloff") {
             if (!requireVal(val)) return 2;
             if (val == "log")           cfg.print_tone.rolloff_mode = PrintRolloffMode::Log;

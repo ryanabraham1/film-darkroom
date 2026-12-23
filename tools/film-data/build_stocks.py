@@ -3,8 +3,9 @@
 
 What a film's maker publishes comes from curves.json: characteristic curves, spectral sensitivity, base
 density and, where printed, MTF. What nobody publishes (inter-layer coupling, halation, crystal shape) is
-carried over from the named sister film. Dyes are the sister's too: a negative's Status M curves are turned
-into amounts of those dyes, on this film's own base, so that reading them back gives the printed curves.
+carried over from the named sister film. Dyes start as the sister's and are then trimmed until together they
+give the gray this film's own sheet prints; a negative's Status M curves are turned into amounts of those dyes,
+on this film's own base, so that reading them back gives the printed curves. masks.py sets how much the orange mask corrects.
 Usage: build_stocks.py [--check]; needs numpy and scipy.
 """
 import copy
@@ -119,6 +120,19 @@ def dye_amounts(characteristic, base, dyes, reference):
     return logh - reference, q, offset, residual
 
 
+def matched_dyes(dyes, base, gray):
+    """The dyes, each scaled alike at every wavelength so that their sum is the sheet's gray less its base."""
+    target = np.maximum(gray - base, 0)
+    seen = (WAVELENGTHS >= 410) & (WAVELENGTHS <= 690)
+    amounts = least_squares(lambda v: (v @ dyes - target)[seen], np.ones(3) * 0.5, bounds=(0, 5)).x
+    ratio = np.clip(target / np.maximum(amounts @ dyes, 0.05), 0.8, 1.25)
+    ratio[~seen] = np.interp(WAVELENGTHS[~seen], WAVELENGTHS[seen], ratio[seen])
+    before = np.sqrt((((amounts @ dyes) - target)[seen] ** 2).mean())
+    trimmed = dyes * smooth(ratio, 2)
+    after = np.sqrt((((amounts @ trimmed) - target)[seen] ** 2).mean())
+    return trimmed, f"gray off its sheet by {before:.3f} D rms with the sister's dyes, {after:.3f} with its own"
+
+
 def mtf_fit(curves):
     """Two Gaussian spreads and their share per layer, from the printed MTF below its adjacency hump."""
     out = [[], [], []]
@@ -162,13 +176,18 @@ def transferred_push(stock, base_q, donor, labels, basis_stock):
 
 
 REPORT = []
+sys.modules["build_stocks"] = sys.modules[__name__]     # masks.py uses this file's curves
+from masks import FILMS, set_masks  # noqa: E402
 
 
-def negative(stock_id, name, subtitle, sister_id, reference, grain, push=None, base=None):
+def negative(stock_id, name, subtitle, sister_id, reference, grain, push=None, base=None, gray=None):
     donor, data = sister(sister_id), CURVES[stock_id]
     stock = rename(copy.deepcopy(donor), sister_id, stock_id, name, subtitle)
     dyes = np.array(donor["spectral"]["imageDyeDensity"])
     base = spectrum(base or data["base"][0])
+    dyes, note = matched_dyes(dyes, base, spectrum(gray or data["midscale"][0]))
+    REPORT.append(f"{stock_id}: {note}")
+    stock["spectral"]["imageDyeDensity"] = [[round(float(v), 6) for v in row] for row in dyes]
     x, q, offset, residual = dye_amounts(data["characteristic"], base, dyes, reference)
     REPORT.append(f"{stock_id}: offsets {np.round(offset, 3).tolist()}, worst refit {residual:.4f} D")
     ceilings = [sampled(c).max() for c in donor["curves"]]
@@ -193,6 +212,7 @@ def negative(stock_id, name, subtitle, sister_id, reference, grain, push=None, b
         stock["development"]["conditions"] = [{"basis": "measured", "curves": curves, "exposureIndex": 1600,
                                                "label": "Push 1 · EI 1600 · 3:45", "stops": 1, "timeMinutes": 3.75}]
         stock["development"].update(source=data["document"], sourcePage=4)
+    REPORT.append(set_masks(stock) if stock_id in FILMS else f"{stock_id}: mask as its sister")
     return stock
 
 
@@ -276,9 +296,9 @@ def cinestill50d(vision):
 
 
 def dye_plot(stock_id):
-    """The base density curve of a Vision3 dye plot: the lower of its two unnormalised, never-zero curves."""
-    curves = [c for c in CURVES[stock_id]["dyeplot"] if min(c[1]) > 0.08]
-    return min(curves, key=lambda c: np.mean(c[1]))
+    """The base density and the gray of a Vision3 dye plot: the lower and higher of its unnormalised, never-zero curves."""
+    curves = sorted((c for c in CURVES[stock_id]["dyeplot"] if min(c[1]) > 0.08), key=lambda c: np.mean(c[1]))
+    return curves[0], curves[-1]
 
 
 def build():
@@ -288,10 +308,10 @@ def build():
     s["portra800"] = negative("portra800", "Portra 800", "Kodak · color negative", "portra400", -1.74, 0.0115)
     push = {-1: (25, "Pull 1 · EI 25 · 2:30"), 1: (100, "Push 1 · EI 100 · 3:40"), 2: (200, "Push 2 · EI 200 · 4:40")}
     s["vision50d"] = negative("vision50d", "Vision3 50D", "Kodak · motion picture", "vision250d", np.log10(14.4 / 50), 0.0045,
-                              push, dye_plot("vision50d"))
+                              push, *dye_plot("vision50d"))
     push = {-1: (100, "Pull 1 · EI 100 · 2:30"), 1: (400, "Push 1 · EI 400 · 3:40"), 2: (800, "Push 2 · EI 800 · 4:40")}
     s["vision200t"] = negative("vision200t", "Vision3 200T", "Kodak · motion picture", "vision500t", np.log10(14.4 / 200), 0.0058,
-                               push, dye_plot("vision200t"))
+                               push, *dye_plot("vision200t"))
     pushes = copy.deepcopy(s["vision50d"])
     pushes["development"]["conditions"] = [c for c in pushes["development"]["conditions"] if c["stops"] > 0]
     s["cinestill50d"] = cinestill50d(pushes)

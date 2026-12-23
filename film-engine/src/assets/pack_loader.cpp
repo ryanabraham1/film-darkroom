@@ -472,6 +472,20 @@ bool unmixCurveTripleInPlace(std::array<SampledCurve1D, 3>& curves,
     return true;
 }
 
+// A print's Status A curves, read off a gray scale, as the dye each layer made. Along the gray scale the print is
+// unchanged; for a color each layer then follows its own exposure, and dyes that absorb outside their own band show.
+bool neutralCurvesToDyeAmounts(SampledCurve1D& red, SampledCurve1D& green, SampledCurve1D& blue,
+                               const std::array<Spectrum81, 3>& unit_dyes)
+{
+    std::array<SampledCurve1D, 3> triple = {red, green, blue};
+    if (!unmixCurveTripleInPlace(triple, DensityBasis::StatusA, unit_dyes, Spectrum81{})) return false;
+    for (auto& c : triple) {
+        for (float& d : c.density) d = std::max(d, 0.0f);
+    }
+    red = std::move(triple[0]); green = std::move(triple[1]); blue = std::move(triple[2]);
+    return true;
+}
+
 bool isValidMonotonicCurve(const SampledCurve1D& c) noexcept {
     if (c.log_h.size() < 2 || c.log_h.size() != c.density.size()) return false;
     for (size_t i = 0; i < c.log_h.size(); ++i) {
@@ -1557,9 +1571,8 @@ std::optional<ResolvedReflectionPaper> AssetPackView::resolveReflectionPaper(std
             }
             DensityBasis basis = compBasis.value_or(DensityBasis::AnalyticalNet);
             if (!out.is_monochrome && rc.curves.size() == 3 && basis == DensityBasis::StatusA) {
-                // Retain exact net Status A reflection densities so PrintToXYZLUT performs full 3D nonnegative
-                // Status A unmixing across saturated off-neutral dye combinations (avoiding 1D neutral chroma crush).
-                out.curves_are_status_a = true;
+                if (!neutralCurvesToDyeAmounts(rc.curves[0], rc.curves[1], rc.curves[2], out.unit_dyes)) return std::nullopt;
+                out.measured_net_of_base = true;
             } else if (!out.is_monochrome && rc.curves.size() == 3 && basis != DensityBasis::AnalyticalNet) {
                 std::array<SampledCurve1D, 3> triple = {rc.curves[0], rc.curves[1], rc.curves[2]};
                 if (!unmixCurveTripleInPlace(triple, basis, out.unit_dyes, paperBaseDensity)) return std::nullopt;
@@ -1629,9 +1642,20 @@ std::optional<ResolvedTransmissionPrint> AssetPackView::resolveTransmissionPrint
     }
     DensityBasis resolvedBasis = basis.value_or(DensityBasis::AnalyticalNet);
     if (!out.is_intermediate && resolvedBasis == DensityBasis::StatusA) {
-        // Keep exact net Status-A release print curves so PrintToXYZLUT performs full 3D nonnegative
-        // Status-A dye unmixing across saturated dye combinations (eliminating 1D neutral chroma crush!).
-        out.curves_are_status_a = true;
+        const bool eterna = out.id.find("eterna") != std::string::npos; // Fujifilm reads sensitivity at gross 1.0, Kodak above Dmin
+        const auto* aim = recipe->nominal_lad_status_a();
+        for (int c = 0; aim && aim->size() == 3 && c < 3; ++c) {
+            const float dMin = std::max(aim->Get(c) - out.hd_curves[c].evaluate(0.0f), 0.0f);
+            const float ref = eterna ? 1.0f : std::max(1.0f - dMin, 0.05f);
+            float lo = -1.5f, hi = 1.5f;
+            for (int it = 0; it < 32; ++it) {
+                const float m = 0.5f * (lo + hi);
+                (out.hd_curves[c].evaluate(m) < ref ? lo : hi) = m;
+            }
+            out.status_a_ref_logh[c] = 0.5f * (lo + hi);
+        }
+        if (!neutralCurvesToDyeAmounts(out.hd_curves[0], out.hd_curves[1], out.hd_curves[2], unitDyes)) return std::nullopt;
+        out.measured_net_of_base = true;
     } else if (resolvedBasis != DensityBasis::AnalyticalNet) {
         if (!unmixCurveTripleInPlace(out.hd_curves, resolvedBasis, unitDyes, baseSpec)) {
             return std::nullopt;
@@ -1650,8 +1674,8 @@ std::optional<ResolvedTransmissionPrint> AssetPackView::resolveTransmissionPrint
             out.nominal_lad_status_a[c] = recipe->nominal_lad_status_a()->Get(c);
             ladGross[c] = static_cast<double>(out.nominal_lad_status_a[c]);
         }
-        if (out.curves_are_status_a) {
-            // Net Status-A LAD aim is evaluated directly at logH = 0 (where ffpack centers the release curves).
+        if (out.measured_net_of_base) {
+            // The LAD aim is evaluated directly at logH = 0 (where ffpack centers the release curves).
             ladOverride = std::array<float, 3>{
                 out.hd_curves[0].evaluate(0.0f),
                 out.hd_curves[1].evaluate(0.0f),
@@ -1671,12 +1695,7 @@ std::optional<ResolvedTransmissionPrint> AssetPackView::resolveTransmissionPrint
         }
     }
 
-    out.material = buildFilmMaterial(out.id, ds, out.curves_are_status_a ? nullptr : bs, out.hd_curves, false, ladOverride);
-    if (out.curves_are_status_a && out.material) {
-        out.material->curves_are_status_a = true;
-        uint8_t flag = 2;
-        out.material->content_hash = fnv1aHashBytes(&flag, sizeof(flag), out.material->content_hash);
-    }
+    out.material = buildFilmMaterial(out.id, ds, out.measured_net_of_base ? nullptr : bs, out.hd_curves, false, ladOverride);
     return out;
 }
 

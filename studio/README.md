@@ -23,7 +23,8 @@ At 100% and on export, the engine works on the full-size photo in tiles that mat
 
 ## What is and is not measured
 
-- 60 films. The 49 from Fotufilm are as they published them. The 11 added here (Portra 160 and 800, Vision3 50D and
+- 60 films. The 49 from Fotufilm are as they published them, but for the orange mask of five Kodak negatives (below).
+  The 11 added here (Portra 160 and 800, Vision3 50D and
   200T, CineStill 50D, Velvia 100, T-MAX 400 and P3200, Delta 100 and 400, Pan F Plus) take their characteristic
   curves, base density and spectral sensitivity from the makers' data sheets. What makers do not publish (dye coupling,
   halation, crystal shapes, some grain and sharpness figures) is carried over from the nearest film that was already
@@ -32,7 +33,23 @@ At 100% and on export, the engine works on the full-size photo in tiles that mat
 - The Canon EOS R8 uses the sensor measurements of the R6 Mark II, the R50 those of the R10 and the R5 C those of the
   R5: nobody has published theirs, and the color matrices LibRaw has for each pair are identical.
 - Nothing here has been compared with real rolls of film shot beside a digital camera.
+- Prints show their own highlights and shadows. **Print tones** can soften both, which screens flatter but no paper does.
 - An HDR (HEIF preview) RAW file has no JPEG to match, so its starting brightness is an estimate.
+
+### Checked against
+
+| What | Against | Found |
+| --- | --- | --- |
+| Characteristic curves, 10 films | the makers' data sheets | 0.000 to 0.010 density rms |
+| Dyes, 6 color negatives | the gray spectra on those sheets | 0.001 density rms |
+| Sharpness, 5 color negatives | the MTF curves on those sheets | 3.4 points of response rms |
+| Kodak still negatives' color correction | gamma ratios Kodak measured on other films of its own (US 6,210,870; US 6,696,232) | set to them, not predicted |
+| Grays on color paper | the same steps worked out separately | 0.5 L* rms |
+| 24 ColorChecker patches on color paper | the same steps worked out separately, from the patches' measured spectra | about 2 ΔE00 |
+| The same patches | [spektrafilm](https://github.com/andreavolpato/spektrafilm), an independent simulation | about 5 ΔE00; on Kodak films the strength of color agrees within 5% |
+
+Curves for films added here were fitted to the same sheets, so for those the first three rows show a good fit, not a
+prediction. The last row is two simulations differing, and does not say which is nearer to film.
 
 Not included: AI tools, automatic perspective, lens profiles by model, panorama and HDR merging, soft proofing, video.
 

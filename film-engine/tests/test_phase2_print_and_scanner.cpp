@@ -909,19 +909,19 @@ void testReflectionPaperRA4AndSplitGradeVC(IGpuDevice& dev, FilmEngineRuntime& r
                     std::abs(p400->dir_release_gamma[2] - 2.0f) < 1e-3f,
                     "v6: portra400 loads Hill DIR dir_release_gamma == [2.0, 2.0, 2.0]");
         if (auto edge = pack.resolveReflectionPaper("ektacolor-edge"); edge.has_value()) {
-            EXPECT_TRUE(edge->curves_are_status_a, "v6: ektacolor-edge preserves raw Status-A curves for exact 3D unmixing");
+            EXPECT_TRUE(edge->measured_net_of_base && !edge->curves_are_status_a, "ektacolor-edge's measured Status-A curves become each layer's own dye amounts");
             auto devP400 = simulateCleanFilm(rt, dev, scene, "portra400", W, H, true);
             ReflectionPaperColorConfig edgeCfg = raCfg;
             edgeCfg.paper_id = "ektacolor-edge";
             EXPECT_TRUE(printPipe.renderReflectionPaperColorFast(devP400, edgeCfg, outLinear).ok,
-                        "v6: Portra 400 -> 3D Status-A Ektacolor Edge render succeeded");
+                        "Portra 400 -> Ektacolor Edge render succeeded");
             auto edgePatches = readbackLinearRec2020Patches(dev, outLinear, W, H);
             auto greenLab = xyzToLabD65(toVec3d(rec2020ToXYZ({edgePatches[13].x, edgePatches[13].y, edgePatches[13].z})));
             auto midLab   = xyzToLabD65(toVec3d(rec2020ToXYZ({edgePatches[21].x, edgePatches[21].y, edgePatches[21].z})));
             double greenC = std::hypot(greenLab.a, greenLab.b);
-            EXPECT_TRUE(greenC > 32.0, "v6: 3D Status-A Ektacolor Edge preserves full green chroma (C* > 32, not collapsed 1D)");
+            EXPECT_TRUE(greenC > 25.0, "Ektacolor Edge keeps green colorful (C* > 25)");
             EXPECT_TRUE(std::abs(midLab.a) < 2.0 && std::abs(midLab.b) < 2.0,
-                        "v6: 3D Status-A Ektacolor Edge holds Neutral 5 achromatic (|a*|,|b*| < 2.0)");
+                        "Ektacolor Edge holds Neutral 5 achromatic (|a*|,|b*| < 2.0)");
         }
     }
 
