@@ -120,10 +120,10 @@ const ready = (name: string, patch: Deep<Edit>): Preset => {
 const s = (hue: number, saturation: number, luminance = 0): Wheel => ({ hue, saturation, luminance })
 const BUILT_IN: Preset[] = [
   ready('Portra, half a stop over', { film: { id: 'portra400', ev: 0.5 } }),
-  ready('Portra pushed for night', { film: { id: 'portra800', push: 1 } }),
+  ready('Portra pushed for night', { film: { id: 'portra800', ev: -1, push: 1 } }),
   ready('Gold on a sunny day', { film: { id: 'gold200', ev: 0.7, yellow: 2 } }),
   ready('Velvia landscape', { film: { id: 'velvia50', ev: -0.3 }, presence: { clarity: 8 } }),
-  ready('Tri-X pushed to 1600', { film: { id: 'trix400', push: 2, contrast: 25 } }),
+  ready('Tri-X pushed to 1600', { film: { id: 'trix400', ev: -2, push: 2, contrast: 25 } }),
   ready('HP5 on hard paper', { film: { id: 'hp5plus400', contrast: 60 } }),
   ready('Night with CineStill', { film: { id: 'cinestill800t', halation: 130 }, wb: { mode: 'film' } }),
   ready('Vision3 on print film', { film: { id: 'vision500t', format: 'super35' } }),

@@ -8,7 +8,7 @@ import { neutral, set, starting, type CurveChannel, type Point, type PointColor,
 import { FORMATS, MEDIA, family, filmById, mediumName, usualMedium } from '../state/films'
 import { photoById } from '../state/library'
 import { apply, change, currentEdit, finishedColor, preview, resetPaths, sceneColor, session, setSession, useEdit, useSession } from '../state/session'
-import { Chips, EditSlider, Fold, Pick, Slider } from './bits'
+import { Chips, EditSlider, Fold, Pick, Slider, signed } from './bits'
 
 function FilmPanel() {
   const film = useEdit((e) => e.film)
@@ -56,6 +56,7 @@ function FilmPanel() {
         <EditSlider path="film.expired" label="Years expired" min={0} max={50} />
         <EditSlider path="film.shutter" label="Long exposure" min={0} max={300} unit=" s" />
       </details>
+      {film.push !== 0 && Math.abs(film.ev + film.push) > 0.05 && <p className="quiet small">{film.push > 0 ? 'Pushing makes up for giving the film less light' : 'Pulling makes up for giving the film more light'}. <button className="plain" style={{ textDecoration: 'underline' }} onClick={() => change('Film exposure', 'film.ev', -film.push)}>Expose it at {signed(-film.push, 1)} EV</button></p>}
       <p className="quiet small">ISO {info.iso}{film.ev !== 0 && `, shot at ${effective}`}{film.push !== 0 && `, ${film.push > 0 ? 'pushed' : 'pulled'} ${Math.abs(film.push)}`}</p>
     </section>
   )
@@ -116,7 +117,7 @@ function ColorPanel() {
         <Pick label="White balance" value={edit.wb.mode} options={edit.film.id ? WHITES : WHITES.filter((w) => w.id !== 'film')} onPick={(v) => change('White balance', 'wb', { ...edit.wb, ...now, mode: v, xyz: undefined })} />
         <button className="pick" onClick={pickWhite}><span>Pick white</span><b>From photo</b></button>
       </div>
-      <Slider label="Temperature" min={0} max={100} step={0.25} value={sliderAt(Math.min(25000, Math.max(2000, now.temp)))} text={`${now.temp} K`} start={50}
+      <Slider label="Temperature" min={0} max={100} step={0.25} value={sliderAt(Math.min(25000, Math.max(2000, now.temp)))} text={`${now.temp} K`} start={50} typed={{ value: now.temp, read: (k) => sliderAt(Math.min(25000, Math.max(2000, k))) }}
         track="linear-gradient(90deg,#4d7fc4,#8a8a8a,#c9a044)" onHold={(v) => custom({ temp: kelvinAt(v) }, true)} onDone={(v) => custom({ temp: kelvinAt(v) }, false)} />
       <Slider label="Tint" min={-100} max={100} value={Math.min(100, Math.max(-100, now.tint))} track="linear-gradient(90deg,#4f9a55,#8a8a8a,#b05aa5)"
         onHold={(v) => custom({ tint: v }, true)} onDone={(v) => custom({ tint: v }, false)} />

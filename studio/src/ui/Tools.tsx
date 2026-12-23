@@ -14,7 +14,9 @@ const RATIOS = [['free', 'Free'], ['original', 'Original'], ['1', '1 × 1'], ['1
 export function cropRatio(aspect: string, w: number, h: number, frameW: number, frameH: number): number | null {
   if (aspect === 'free') return null
   const frame = frameW / frameH
-  const wide = w * frameW >= h * frameH
+  // A square has no direction of its own: it goes the way the photo does.
+  const lean = Math.log((w * frameW) / (h * frameH))
+  const wide = Math.abs(lean) < 0.02 ? frame >= 1 : lean > 0
   const long = aspect === 'original' ? Math.max(frame, 1 / frame) : Number(aspect)
   return (wide ? long : 1 / long) / frame
 }
@@ -295,7 +297,7 @@ export function MasksPanel() {
       {mask && (
         <section className="group">
           <div className="head">
-            <input aria-label="Mask name" value={mask.name} onChange={(e) => change('Rename mask', `masks.${m}.name`, e.target.value, true)} onBlur={() => apply('Rename mask')}
+            <input aria-label="Mask name" value={mask.name} onChange={(e) => change('Rename mask', `masks.${m}.name`, e.target.value, true)} onFocus={(e) => { e.currentTarget.dataset.was = mask.name }} onBlur={(e) => e.currentTarget.dataset.was !== mask.name && apply('Rename mask')}
               onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} style={{ background: 'none', border: 0, padding: 0, fontWeight: 600, color: 'var(--strong)', width: 180 }} />
             <button className="plain" onClick={() => change('Reset mask', `masks.${m}.adjust`, newMaskAdjust())}>Reset</button>
           </div>

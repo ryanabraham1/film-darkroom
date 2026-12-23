@@ -33,8 +33,10 @@ export function exportSize(edit: Edit, width: number, height: number, long: numb
 
 const TILE = 2048
 
+export class Stopped extends Error {}
+
 /** Every pixel of the finished photo, developed and read back a tile at a time. */
-async function finished(r: Renderer, loaded: Loaded, edit: Edit, w: number, h: number, space: ExportOptions['space'], deep: boolean, onProgress: (p: number) => void) {
+async function finished(r: Renderer, loaded: Loaded, edit: Edit, w: number, h: number, space: ExportOptions['space'], deep: boolean, onProgress: (p: number) => void, stopped: () => boolean) {
   const channels = 4
   const all = deep ? new Uint16Array(w * h * 3) : new Uint8ClampedArray(w * h * channels)
   const tiles = Math.ceil(w / TILE) * Math.ceil(h / TILE)
@@ -42,6 +44,7 @@ async function finished(r: Renderer, loaded: Loaded, edit: Edit, w: number, h: n
   for (let y = 0; y < h; y += TILE)
     for (let x = 0; x < w; x += TILE) {
       const [tw, th] = [Math.min(TILE, w - x), Math.min(TILE, h - y)]
+      if (stopped()) throw new Stopped()
       const texture = await r.part('export', loaded, edit, w, h, [x, y, tw, th], deep ? 0 : 255)
       const data = await r.pixels(texture, space, deep)
       if (deep) {
@@ -91,10 +94,10 @@ function sharpen(px: Uint8ClampedArray | Uint16Array, w: number, h: number, step
   }
 }
 
-export async function exportPhoto(r: Renderer, loaded: Loaded, photo: Photo, o: ExportOptions, onProgress: (p: number) => void): Promise<Blob> {
+export async function exportPhoto(r: Renderer, loaded: Loaded, photo: Photo, o: ExportOptions, onProgress: (p: number) => void, stopped = () => false): Promise<Blob> {
   const [w, h] = exportSize(photo.edit, loaded.width, loaded.height, o.long)
   const deep = o.format === 'tiff'
-  const px = await finished(r, loaded, photo.edit, w, h, o.space, deep, onProgress)
+  const px = await finished(r, loaded, photo.edit, w, h, o.space, deep, onProgress, stopped)
   sharpen(px, w, h, deep ? 3 : 4, o)
   const film = filmById(photo.edit.film.id)?.name
   const tags = o.details === 'all' ? describe(photo, film) : null

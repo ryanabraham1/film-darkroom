@@ -149,8 +149,13 @@ export function App() {
     void openLibrary()
     // The film engine is 7 MB: fetch it while the first photo is being chosen, not when the first film is.
     renderer().then((r) => r.film()).catch((error) => setBlocked(error.message === 'no-webgpu' ? '' : error.message))
+    const away = () => document.visibilityState === 'hidden' && saveAll()
     addEventListener('pagehide', saveAll)
-    return () => removeEventListener('pagehide', saveAll)
+    document.addEventListener('visibilitychange', away)
+    return () => {
+      removeEventListener('pagehide', saveAll)
+      document.removeEventListener('visibilitychange', away)
+    }
   }, [])
 
   const missing = useLibrary((l) => !l.importing && l.photos.some((p) => !p.thumb))

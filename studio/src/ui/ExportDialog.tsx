@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { exportPhoto, exportSize, fileName, type ExportOptions } from '../engine/export'
+import { exportPhoto, exportSize, fileName, Stopped, type ExportOptions } from '../engine/export'
 import { photoById, thumbUrl, type Photo } from '../state/library'
 import { draw, load, renderer, session } from '../state/session'
 import { Dialog, Segments, Slider } from './bits'
@@ -55,7 +55,8 @@ export function ExportDialog({ ids, onClose }: { ids: string[]; onClose: () => v
         const open = session().loaded
         const loaded = open?.id === photo.id ? open : await load(photo.id)
         try {
-          const blob = await exportPhoto(r, loaded, photoById(photo.id) ?? photo, o, (part) => setWork({ index, part }))
+          const blob = await exportPhoto(r, loaded, photoById(photo.id) ?? photo, o, (part) => setWork({ index, part }), () => stopped.current)
+          if (stopped.current) throw new Stopped()
           let name = fileName(photo, o, index)
           for (let n = 2; names.has(name); n++) name = fileName(photo, o, index).replace(/(\.[^.]+)$/, `-${n}$1`)
           names.add(name)
@@ -68,6 +69,7 @@ export function ExportDialog({ ids, onClose }: { ids: string[]; onClose: () => v
           if (loaded !== open) r.unload(loaded)
         }
       } catch (error) {
+        if (error instanceof Stopped) return draw()
         problems.push(`${photo.name}: ${error instanceof Error ? error.message : error}`)
       }
     }

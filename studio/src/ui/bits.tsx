@@ -17,12 +17,14 @@ export interface SliderProps {
   start?: number
   track?: string
   text?: string
+  /** For a slider that does not run in its own units: what is typed, and what that is on the slider. */
+  typed?: { value: number; read: (v: number) => number }
   disabled?: boolean
   onHold: (v: number) => void
   onDone: (v: number) => void
 }
 
-export function Slider({ label, value, min, max, step = 1, places = 0, unit = '', start = 0, track, text, disabled, onHold, onDone }: SliderProps) {
+export function Slider({ label, value, min, max, step = 1, places = 0, unit = '', start = 0, track, text, typed, disabled, onHold, onDone }: SliderProps) {
   const held = useRef(false)
   const last = useRef(value)
   const [typing, setTyping] = useState<string | null>(null)
@@ -34,9 +36,11 @@ export function Slider({ label, value, min, max, step = 1, places = 0, unit = ''
     held.current = false
     onDone(last.current)
   }
+  const shown = typed ? String(typed.value) : value.toFixed(places)
   const type = () => {
     const v = Number((typing ?? '').replace('−', '-').replace(/[^\d.+-]/g, ''))
-    if (typing !== null && typing.trim() && Number.isFinite(v)) onDone(Math.min(max, Math.max(min, v)))
+    // A field that was only visited changes nothing.
+    if (typing !== null && typing !== shown && typing.trim() && Number.isFinite(v)) onDone(Math.min(max, Math.max(min, typed ? typed.read(v) : v)))
     setTyping(null)
   }
   return (
@@ -56,7 +60,7 @@ export function Slider({ label, value, min, max, step = 1, places = 0, unit = ''
       <input
         type="text" inputMode="decimal" aria-label={`${label}, exact value`} disabled={disabled}
         value={typing ?? text ?? `${signed(value, places, min < 0)}${unit}`}
-        onFocus={(e) => { setTyping(value.toFixed(places)); requestAnimationFrame(() => e.target.select?.()) }}
+        onFocus={(e) => { setTyping(shown); requestAnimationFrame(() => e.target.select?.()) }}
         onChange={(e) => setTyping(e.target.value)} onBlur={type}
         onKeyDown={(e) => {
           if (e.key === 'Enter') e.currentTarget.blur()

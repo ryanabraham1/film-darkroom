@@ -48,7 +48,11 @@ async function rawModule(base: string): Promise<RawModule> {
 const call = (m: RawModule, name: string, ...args: number[]) => (m[`_raw_${name}`] as (...a: number[]) => number)(...args)
 const text = (m: RawModule, name: string) => m.UTF8ToString(call(m, name)).trim()
 const check = (m: RawModule, status: number) => {
-  if (status) throw new Error(text(m, 'error') || 'This file could not be read.')
+  if (!status) return
+  const reason = text(m, 'error')
+  throw new Error(/unsupported/i.test(reason) ? 'This camera or file type is not supported by the RAW decoder.'
+    : /memory|too big/i.test(reason) ? 'This photo is too large to open here.'
+    : `The file is damaged or incomplete, so it could not be read (${reason.toLowerCase() || 'no reason given'}).`)
 }
 
 function open(m: RawModule, bytes: ArrayBuffer): number {
@@ -71,8 +75,9 @@ function preview(m: RawModule): Blob | null {
 }
 
 /** The camera's own JPEG, turned the way the camera was held, at most `long` pixels. */
-async function upright(blob: Blob, flip: number, long: number): Promise<Blob> {
-  const image = await createImageBitmap(blob, { imageOrientation: 'none' })
+async function upright(blob: Blob, flip: number | null, long: number): Promise<Blob> {
+  // A RAW file says itself how it was held; an ordinary photo says so in its own details, which the browser follows.
+  const image = await createImageBitmap(blob, { imageOrientation: flip === null ? 'from-image' : 'none' })
   const s = Math.min(1, long / Math.max(image.width, image.height))
   const [w, h] = [Math.round(image.width * s), Math.round(image.height * s)]
   const turned = flip === 5 || flip === 6
@@ -197,7 +202,7 @@ self_.onmessage = async ({ data }: MessageEvent<{ task: 'decode' | 'preview'; id
   try {
     if (task === 'preview') {
       if (!raw) {
-        const jpeg = await upright(new Blob([bytes], { type }), 0, 1024)
+        const jpeg = await upright(new Blob([bytes], { type }), null, 1024)
         self_.postMessage({ id, thumb: jpeg, shot: null })
         return
       }
@@ -221,7 +226,8 @@ self_.onmessage = async ({ data }: MessageEvent<{ task: 'decode' | 'preview'; id
     }
     self_.postMessage({ id, decoded }, [photo.pixels.buffer, analysis.tone.buffer, analysis.haze.buffer])
   } catch (error) {
-    self_.postMessage({ id, error: error instanceof Error ? error.message : 'This photo could not be opened.' })
+    const plain = error instanceof DOMException || !(error instanceof Error)
+    self_.postMessage({ id, error: plain ? 'The file is damaged, or not a kind of photo this browser can read.' : error.message })
   }
 }
 

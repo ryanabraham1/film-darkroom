@@ -20,7 +20,12 @@ export interface Loaded extends PhotoFacts {
   tone: GPUTexture
   haze: GPUTexture
   sensor: CameraSensor | null
+  /** Set once its textures are gone. */
+  closed?: boolean
 }
+
+/** The photo was closed while something was still waiting to draw it. Nothing is wrong. */
+export class Closed extends Error {}
 
 type Region = [number, number, number, number]
 
@@ -92,9 +97,24 @@ export class Renderer {
     }
   }
 
-  unload(photo: Loaded) {
-    for (const texture of [photo.photo, photo.tone, photo.haze]) texture.destroy()
-    for (const bench of this.benches.values()) bench.keys = {}
+  private turn: Promise<unknown> = Promise.resolve()
+
+  /** Drawings share textures, so they run one after another, whoever asks: the view, thumbnails or an export. */
+  private alone<T>(photo: Loaded, work: () => Promise<T>): Promise<T> {
+    const run = this.turn.then(() => {
+      if (photo.closed) throw new Closed()
+      return work()
+    })
+    this.turn = run.catch(() => {})
+    return run
+  }
+
+  unload(photo: Loaded): Promise<void> {
+    return this.alone(photo, async () => {
+      photo.closed = true
+      for (const texture of [photo.photo, photo.tone, photo.haze]) texture.destroy()
+      for (const bench of this.benches.values()) bench.keys = {}
+    }).catch(() => {})
   }
 
   drop(name: string) {
@@ -230,7 +250,11 @@ export class Renderer {
   }
 
   /** The whole photo at a size, for the fitted view and thumbnails. */
-  async whole(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, uncropped = false): Promise<GPUTexture> {
+  whole(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, uncropped = false): Promise<GPUTexture> {
+    return this.alone(photo, () => this.drawWhole(name, photo, edit, outW, outH, uncropped))
+  }
+
+  private async drawWhole(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, uncropped: boolean): Promise<GPUTexture> {
     const bench = this.bench(name, outW, outH)
     const g = geometry(edit, photo.width, photo.height, uncropped)
     const framed = uncropped ? { ...edit, crop: { ...edit.crop, x: 0, y: 0, w: 1, h: 1 } } : edit
@@ -268,15 +292,19 @@ export class Renderer {
   }
 
   /** The weights of one mask over the photo as the bench `name` last drew it. */
-  mask(name: string, photo: Loaded, edit: Edit, index: number, outW: number, outH: number): GPUTexture {
-    return this.scene(this.bench(name, outW, outH), photo, edit, geometry(edit, photo.width, photo.height), outW, outH, 0, 0, index)
+  mask(name: string, photo: Loaded, edit: Edit, index: number, outW: number, outH: number): Promise<GPUTexture> {
+    return this.alone(photo, async () => this.scene(this.bench(name, outW, outH), photo, edit, geometry(edit, photo.width, photo.height), outW, outH, 0, 0, index))
   }
 
   /**
    * Part of the photo at `outW` by `outH`, usually its full size. The film engine still gets the whole photo,
    * so that light scattered in from outside the part, and the place of every grain, are right.
    */
-  async part(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, [x, y, w, h]: Region, depth = 255): Promise<GPUTexture> {
+  part(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, region: Region, depth = 255): Promise<GPUTexture> {
+    return this.alone(photo, () => this.drawPart(name, photo, edit, outW, outH, region, depth))
+  }
+
+  private async drawPart(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, [x, y, w, h]: Region, depth: number): Promise<GPUTexture> {
     const g = geometry(edit, photo.width, photo.height)
     const bench = this.bench(name, w, h)
     const out = this.surface(bench, 'out')

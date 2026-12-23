@@ -64,7 +64,7 @@ button.row:hover, .row.item:hover { background: #2c2c2c; }
 .row[aria-current], .row[aria-pressed='true'] { background: var(--on); color: var(--strong); }
 .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.main { container-type: inline-size; flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .stage { flex: 1; min-height: 0; position: relative; overflow: hidden; touch-action: none; }
 .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .stage svg.over { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -76,7 +76,11 @@ button.row:hover, .row.item:hover { background: #2c2c2c; }
 .viewbar button:hover { color: var(--strong); }
 .viewbar [aria-pressed='true'] { color: var(--strong); }
 .viewbar .bar { width: 1px; height: 16px; background: var(--on); margin: 0 8px; }
-.viewbar .marks { position: absolute; right: 16px; display: flex; gap: 10px; align-items: center; }
+.viewbar::before { content: ''; flex: 1 1 0; }
+.viewbar .marks { flex: 1 1 0; display: flex; gap: 10px; align-items: center; justify-content: flex-end; padding-right: 16px; }
+.viewbar > * { flex-shrink: 0; white-space: nowrap; }
+@container (max-width: 640px) { .viewbar::before, .viewbar .bar { display: none; } .viewbar > button { padding: 8px 5px; } .viewbar .marks { gap: 4px; padding-right: 8px; } }
+@container (max-width: 470px) { .viewbar .stars { display: none; } }
 .strip { height: 84px; flex: none; display: flex; gap: 10px; padding: 9px 16px 11px; background: var(--panel); overflow-x: auto; }
 .strip button { flex: none; height: 64px; }
 .strip img { height: 64px; min-width: 30px; display: block; }

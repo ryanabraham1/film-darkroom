@@ -4,7 +4,7 @@ import type { Decoded } from '../engine/decode.worker'
 import type { CameraSensor } from '../engine/film'
 import { geometry, toSource } from '../engine/geometry'
 import { Gpu } from '../engine/gpu'
-import { Renderer, type Loaded } from '../engine/renderer'
+import { Closed, Renderer, type Loaded } from '../engine/renderer'
 import { VIEW, VIEW_SHADER } from '../engine/shaders'
 import { openFile } from './db'
 import { neutral, set as setPath, starting, type Edit } from './edit'
@@ -204,7 +204,10 @@ export function placement(half: 0 | 1 | 2 = state.compare === 'split' ? 2 : 0): 
 }
 
 interface Layer { texture: GPUTexture; rect: [number, number, number, number]; clip: [number, number, number, number]; mask?: GPUTexture; nearest?: boolean }
-let detail: { key: string; texture: GPUTexture; region: [number, number, number, number]; full: [number, number] } | null = null
+type Region = [number, number, number, number]
+interface Detail { key: string; texture: GPUTexture; region: Region; full: [number, number] }
+/** The last parts drawn at full size: of the photo as edited, and as it was. */
+const details: { after?: Detail; before?: Detail } = {}
 let painting = false
 let again = false
 let settle = 0
@@ -236,6 +239,7 @@ async function paintAll() {
     } while (again)
     settle = window.setTimeout(() => void settled(), 160)
   } catch (error) {
+    if (error instanceof Closed) return
     console.error(error)
     setSession({ error: error instanceof Error ? error.message : String(error) })
   } finally {
@@ -275,27 +279,28 @@ async function paintOnce() {
     const side = canvas.clientWidth / 2
     layers.push({ texture, rect: [p.x, p.y, p.w, p.h], clip: half === 1 ? [0, 0, side, canvas.clientHeight] : half === 2 ? [side, 0, side, canvas.clientHeight] : full, ...extra })
   }
+  const addDetail = (detail: Detail | undefined, of: Edit, half: 0 | 1 | 2) => {
+    if (!detail || detail.key !== detailKey(of, loaded.id) || state.zoom === 'fit' || cropping) return
+    const p = placement(half)
+    if (!p) return
+    const s = p.w / detail.full[0]
+    const [x, y, dw, dh] = detail.region
+    layers.push({ texture: detail.texture, rect: [p.x + x * s, p.y + y * s, dw * s, dh * s], clip: layers[layers.length - 1].clip, nearest: s * devicePixelRatio >= 1.99 })
+  }
   if (state.compare !== 'off' && !cropping) {
     const before = await r.whole('before', loaded, beforeEdit(edit), w, h)
-    add(before, state.compare === 'split' ? 1 : 0)
+    const half = state.compare === 'split' ? 1 : 0
+    add(before, half)
+    addDetail(details.before, beforeEdit(edit), half)
   }
   if (state.compare !== 'before' || cropping) {
     const out = await r.whole('fit', loaded, edit, w, h, cropping)
     const index = edit.masks.findIndex((m) => m.id === state.mask)
     const show = state.tool === 'masks' && state.overlay && index >= 0
     const half = state.compare === 'split' && !cropping ? 2 : 0
-    const mask = show ? r.mask('fit', loaded, edit, index, w, h) : undefined
+    const mask = show ? await r.mask('fit', loaded, edit, index, w, h) : undefined
     add(out, half, { mask })
-    if (detail && detail.key === detailKey(edit, loaded.id) && state.zoom !== 'fit' && !cropping) {
-      const p = placement(half)!
-      const s = p.w / detail.full[0]
-      const [x, y, dw, dh] = detail.region
-      layers.push({
-        texture: detail.texture, rect: [p.x + x * s, p.y + y * s, dw * s, dh * s], clip: layers[layers.length - 1].clip,
-        nearest: s * devicePixelRatio >= 1.99,
-      })
-      if (mask) layers[layers.length - 1].mask = undefined
-    }
+    if (!mask) addDetail(details.after, edit, half)
   }
   if (state.loaded !== loaded) return
   present(r.gpu, layers)
@@ -348,6 +353,31 @@ function present(gpu: Gpu, layers: Layer[]) {
   device.queue.submit([encoder.finish()])
 }
 
+/** Draws the part of the photo in view at its full size, if the view needs it and does not have it. */
+async function sharpen(r: Renderer, loaded: Loaded, edit: Edit, half: 0 | 1 | 2, which: 'after' | 'before' = 'after'): Promise<boolean> {
+  const p = placement(half)
+  if (!p || !canvas) return false
+  const g = outputSize(edit, loaded)
+  const [w, h] = fitted(edit, loaded)
+  if (w >= g.width && h >= g.height) return false
+  const side = half ? canvas.clientWidth / 2 : canvas.clientWidth
+  const left = half === 2 ? side : 0
+  const s = p.w / g.width
+  // Some more than is visible, so that a small move of the view needs nothing new.
+  const pad = 160
+  const seen = [Math.max(0, Math.floor((left - p.x) / s)), Math.max(0, Math.floor(-p.y / s)),
+    Math.min(g.width, Math.ceil((left + side - p.x) / s)), Math.min(g.height, Math.ceil((canvas.clientHeight - p.y) / s))]
+  if (seen[2] <= seen[0] || seen[3] <= seen[1]) return false
+  const key = detailKey(edit, loaded.id)
+  const had = details[which]
+  if (had?.key === key && had.region[0] <= seen[0] && had.region[1] <= seen[1] && had.region[0] + had.region[2] >= seen[2] && had.region[1] + had.region[3] >= seen[3]) return false
+  const [x0, y0] = [Math.max(0, seen[0] - pad), Math.max(0, seen[1] - pad)]
+  const region: Region = [x0, y0, Math.min(g.width, seen[2] + pad) - x0, Math.min(g.height, seen[3] + pad) - y0]
+  const texture = await r.part(`detail ${which}`, loaded, edit, g.width, g.height, region)
+  details[which] = { key, texture, region, full: [g.width, g.height] }
+  return true
+}
+
 /** What waits until the hand is off the controls: full detail, the histogram, the thumbnail. */
 async function settled() {
   const { loaded } = state
@@ -357,30 +387,11 @@ async function settled() {
   const edit = currentEdit()
   try {
     painting = true
-    if (state.zoom !== 'fit' && state.tool !== 'crop' && state.compare !== 'before') {
-      const p = placement()
-      const g = outputSize(edit, loaded)
-      const [w, h] = fitted(edit, loaded)
-      if (p && (w < g.width || h < g.height)) {
-        const side = state.compare === 'split' ? canvas.clientWidth / 2 : canvas.clientWidth
-        const left = state.compare === 'split' ? canvas.clientWidth / 2 : 0
-        const s = p.w / g.width
-        // Some more than is visible, so that a small move of the view needs nothing new.
-        const pad = 160
-        const x0 = Math.max(0, Math.floor((left - p.x) / s) - pad)
-        const y0 = Math.max(0, Math.floor(-p.y / s) - pad)
-        const x1 = Math.min(g.width, Math.ceil((left + side - p.x) / s) + pad)
-        const y1 = Math.min(g.height, Math.ceil((canvas.clientHeight - p.y) / s) + pad)
-        const key = detailKey(edit, loaded.id)
-        const d = detail
-        const has = d && d.key === key && d.region[0] <= Math.max(0, x0 + pad) && d.region[1] <= Math.max(0, y0 + pad)
-          && d.region[0] + d.region[2] >= Math.min(g.width, x1 - pad) && d.region[1] + d.region[3] >= Math.min(g.height, y1 - pad)
-        if (!has && x1 > x0 && y1 > y0) {
-          const texture = await r.part('detail', loaded, edit, g.width, g.height, [x0, y0, x1 - x0, y1 - y0])
-          detail = { key, texture, region: [x0, y0, x1 - x0, y1 - y0], full: [g.width, g.height] }
-          if (!again) await paintOnce()
-        }
-      }
+    if (state.zoom !== 'fit' && state.tool !== 'crop') {
+      let drawn = false
+      if (state.compare !== 'before') drawn = await sharpen(r, loaded, edit, state.compare === 'split' ? 2 : 0)
+      if (!again && state.compare !== 'off') drawn = (await sharpen(r, loaded, beforeEdit(edit), state.compare === 'split' ? 1 : 0, 'before')) || drawn
+      if (drawn && !again) await paintOnce()
     }
     if (!again && state.tool !== 'crop') {
       const [w, h] = fitted(edit, loaded)
@@ -389,6 +400,7 @@ async function settled() {
       if (state.loaded === loaded) setSession({ histogram })
     }
   } catch (error) {
+    if (error instanceof Closed) return
     console.error(error)
     notify(error instanceof Error ? error.message : String(error))
   } finally {
@@ -413,7 +425,7 @@ async function makeThumb() {
   const edit = currentEdit()
   const key = detailKey(edit, loaded.id)
   if (key === thumbKey) return
-  const blob = await small(loaded, edit, 640, 'thumb')
+  const blob = await small(loaded, edit, 640, 'thumb').catch(() => null)
   if (blob) {
     thumbKey = key
     update(loaded.id, { thumb: blob })
@@ -496,11 +508,11 @@ export async function closePhotos(ids: string[]) {
 }
 
 let filling = false
+const tried = new Set<string>()
 /** Develops a preview for photos whose files carry none that this browser can show (HDR shots hold HEIC). */
 export async function fillPreviews() {
   if (filling) return
   filling = true
-  const tried = new Set<string>()
   try {
     for (;;) {
       const photo = library().photos.find((p) => !p.thumb && !tried.has(p.id) && p.id !== state.photoId)
