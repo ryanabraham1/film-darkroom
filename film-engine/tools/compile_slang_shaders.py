@@ -96,11 +96,94 @@ def strip_wgsl_comments(stem: str, src: str) -> str:
     return "".join(out)
 
 
+# A pointer into a buffer as a function parameter needs the optional WGSL language feature
+# `unrestricted_pointer_parameters`. Firefox does not have it and refuses the whole module.
+BUFFER_POINTER_PARAM = re.compile(r"^\s*(\w+)\s*:\s*ptr\s*<\s*(?:uniform|storage|workgroup)\b")
+WGSL_FUNCTION = re.compile(r"\bfn\s+(\w+)\s*\(")
+
+
+def closing(text: str, start: int, pair: str) -> int:
+    """Where the bracket opened just before `start` closes."""
+    depth = 1
+    for i in range(start, len(text)):
+        depth += (text[i] == pair[0]) - (text[i] == pair[1])
+        if depth == 0:
+            return i
+    raise RuntimeError(f"Malformed WGSL: unclosed `{pair[0]}`")
+
+
+def split_arguments(text: str):
+    """Splits at the commas outside brackets. Commas in a template list, as in ptr<uniform, T>, count as inside."""
+    items, depth, at = [], 0, 0
+    template = []
+    for i, ch in enumerate(text):
+        if ch == "<" and re.search(r"\b(?:ptr|vec\d|mat\dx\d|array|atomic|bitcast|texture_\w+)\s*$", text[:i]):
+            template.append(depth)
+            depth += 1
+        elif ch == ">" and template and template[-1] == depth - 1:
+            depth = template.pop()
+        elif ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            items.append(text[at:i])
+            at = i + 1
+    items.append(text[at:])
+    return items
+
+
+def buffer_pointer_params(text: str):
+    """(function, parameter position, parameter name) for every pointer into a buffer that a function takes."""
+    found = []
+    for m in WGSL_FUNCTION.finditer(text):
+        for i, param in enumerate(split_arguments(text[m.end() : closing(text, m.end(), "()")])):
+            p = BUFFER_POINTER_PARAM.match(param)
+            if p:
+                found.append((m.group(1), i, p.group(1)))
+    return found
+
+
+def inline_buffer_pointers(stem: str, text: str) -> str:
+    """Names the buffer itself in functions that Slang hands a pointer to it. Every call must pass the same one."""
+    while pending := buffer_pointer_params(text):
+        for name, position, param in pending:
+            # From the last to the first, so that a call within another's arguments does not move it.
+            calls = [m.end() for m in re.finditer(rf"\b{name}\s*\(", text)][::-1]
+            targets = set()
+            for at in calls:
+                if not re.search(r"\bfn\s+$", text[: text.rfind(name, 0, at)]):
+                    targets.add(split_arguments(text[at : closing(text, at, "()")])[position].strip())
+            if any("*" in t for t in targets):
+                continue  # Handed on from a caller's own pointer: that one goes first.
+            found = re.fullmatch(r"&\(([\w.]+)\)", next(iter(targets))) if len(targets) == 1 else None
+            if not found:
+                raise RuntimeError(f"[{stem}] `{name}` takes a buffer pointer that is not always the same: {sorted(targets)}")
+            for at in calls:
+                end = closing(text, at, "()")
+                items = split_arguments(text[at:end])
+                del items[position]
+                text = text[:at] + ",".join(items) + text[end:]
+            start = re.search(rf"\bfn\s+{name}\s*\(", text).end()
+            body = text.index("{", start) + 1
+            end = closing(text, body, "{}")
+            inlined = re.sub(rf"\(\*{param}\)", found.group(1), text[body:end])
+            if re.search(rf"\b{param}\b", inlined):
+                raise RuntimeError(f"[{stem}] `{name}` uses the buffer pointer `{param}` in a way that cannot be inlined")
+            text = text[:body] + inlined + text[end:]
+            break
+        else:
+            raise RuntimeError(f"[{stem}] Buffer pointers that cannot be traced to a buffer: {pending}")
+    return text
+
+
 def verify_wgsl_core_baseline(stem: str, wgsl_path: Path):
     """Fail-closed WebGPU Core Baseline (`requiredFeatures: []`) validator on every compiled WGSL module."""
     wgsl_text = strip_wgsl_comments(stem, wgsl_path.read_text())
     if re.search(r"(?:^|[;\n])\s*enable\s+\w+", wgsl_text, re.M):
         raise RuntimeError(f"[{stem}] Violates WebGPU core baseline (`requiredFeatures: []`): non-core WGSL `enable` extension")
+    if pointers := buffer_pointer_params(wgsl_text):
+        raise RuntimeError(f"[{stem}] Firefox refuses functions that take pointers into buffers: {pointers}")
 
     # Strict allowlist of WebGPU Core Baseline (`requiredFeatures: []`) storage texture formats & access modes:
     core_storage_formats = {
@@ -331,7 +414,7 @@ def main():
                 "-entry", entry, "-stage", stage, "-target", "wgsl",
                 "-o", str(wgsl_path),
             ])
-            wgsl_path.touch()
+            wgsl_path.write_text(inline_buffer_pointers(stem, wgsl_path.read_text()))
             verify_wgsl_core_baseline(stem, wgsl_path)
 
         if not args.no_metal:

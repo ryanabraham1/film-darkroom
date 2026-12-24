@@ -102,7 +102,8 @@ async function withoutDetails(jpeg: Blob): Promise<Blob> {
     at += size
   }
   parts.push(bytes.slice(at))
-  return new Blob(parts, { type: 'image/jpeg' })
+  // Joined into one: Firefox tells what an image is from the first part alone, and two bytes are too few.
+  return new Blob([await new Blob(parts).arrayBuffer()], { type: 'image/jpeg' })
 }
 
 function shrink(pixels: Uint16Array, width: number, height: number, scale: number, long: number) {
@@ -235,7 +236,8 @@ self_.onmessage = async ({ data }: MessageEvent<{ task: 'decode' | 'preview'; id
       const input = open(m, bytes)
       const shot = shotOf(m)
       const jpeg = preview(m)
-      const thumb = jpeg && (await upright(jpeg, call(m, 'flip'), 1024))
+      // A photo without a preview gets one developed later, so a bad one is no reason to refuse the file.
+      const thumb = jpeg && (await upright(jpeg, call(m, 'flip'), 1024).catch(() => null))
       call(m, 'close')
       m._free(input)
       self_.postMessage({ id, thumb, shot })
