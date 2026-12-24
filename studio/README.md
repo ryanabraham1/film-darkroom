@@ -21,6 +21,7 @@ edits stay in the browser; nothing is uploaded.
 4. **Finish.** Tone curves, color mixer, grading, calibration, vignette. These act on the finished print.
 
 At 100% and on export, the engine works on the full-size photo in tiles that match exactly at their edges.
+While a control is held, the view is drawn as finely as keeps up with the hand, and in full once it rests.
 
 ## What is and is not measured
 

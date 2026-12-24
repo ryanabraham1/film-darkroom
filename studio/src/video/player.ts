@@ -330,8 +330,8 @@ async function paint() {
     st.give(other)
     return done
   })
-  // Hold playback to what the GPU keeps up with, rather than queue frames it will show late.
-  if (v.playing) await device.queue.onSubmittedWorkDone()
+  // Draw no more than the GPU keeps up with, rather than queue frames it will show late.
+  await device.queue.onSubmittedWorkDone()
   if (v.scopeOn && v.page === 'color' && performance.now() - lastScopes > (v.playing ? 90 : 0)) {
     lastScopes = performance.now()
     // The picture may have been let go of in the meantime.

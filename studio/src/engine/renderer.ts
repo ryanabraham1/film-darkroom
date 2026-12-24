@@ -2,6 +2,7 @@
 // uses changes, so moving a color slider does not develop the film again.
 import type { Edit, Stroke } from '../state/edit'
 import { filmById } from '../state/films'
+import { BrushLayer } from './brush'
 import { P3_SRGB, type Mat3 } from './color'
 import type { Decoded } from './decode.worker'
 import { FilmEngine, mediumOf, scanLight, type CameraSensor } from './film'
@@ -24,7 +25,7 @@ export interface Loaded extends PhotoFacts {
   closed?: boolean
 }
 
-/** The photo was closed while something was still waiting to draw it. Nothing is wrong. */
+/** The photo was closed, or something more urgent came, before a drawing was done. Nothing is wrong. */
 export class Closed extends Error {}
 
 type Region = [number, number, number, number]
@@ -41,9 +42,13 @@ const TILE = 2048
 /** Pixels around a tile that denoising and blurring reach into. */
 const MARGIN = 48
 
+/** The edit with all of the photo in the frame, for the crop tool. */
+const frame = (edit: Edit, uncropped: boolean): Edit => (uncropped ? { ...edit, crop: { ...edit.crop, x: 0, y: 0, w: 1, h: 1 } } : edit)
+
 export class Renderer {
   private benches = new Map<string, Bench>()
-  private brushes: { key: string; texture: GPUTexture } | null = null
+  private brushes: { photo: string; texture: GPUTexture; layers: BrushLayer[] } | null = null
+  private unbrushed: GPUTexture | null = null
   private contents = new Map<string, number>()
   private nextContent = 1
   private engine: Promise<FilmEngine> | null = null
@@ -199,11 +204,11 @@ export class Renderer {
     }
     const masks = showMask >= 0 ? edit.masks : activeMasks(edit)
     const target = this.surface(bench, showMask >= 0 ? 'mask' : 'scene')
-    const { heads, parts } = maskParams(masks)
+    const { heads, parts } = maskParams(masks, edit.masks)
     gpu.run(encoder, gpu.compute(SCENE_SHADER), [
       this.params(sceneParams(edit, photo, g, { ...at, show: showMask, masks: masks.length, scale: 1 / perPixel })),
       this.params(heads), this.params(parts), source.createView(), blurred.createView(), photo.tone.createView(), photo.haze.createView(),
-      this.brushLayers(photo, brushParts(masks)).createView({ dimension: '2d-array' }), gpu.sampler, target.createView(),
+      this.brushLayers(photo, brushParts(edit.masks)).createView({ dimension: '2d-array' }), gpu.sampler, target.createView(),
     ], width, height)
     this.submit(encoder)
     return target
@@ -216,25 +221,30 @@ export class Renderer {
     return JSON.stringify([photo.id, crop, transform, lens, spots, detail, light, wb, white, presence, activeMasks(edit), outW, outH])
   }
 
-  /** Brush strokes painted on the CPU into one layer each. They change rarely, and only while a brush is in use. */
-  private brushLayers(photo: Loaded, layers: Stroke[][]): GPUTexture {
+  /** Brush strokes painted on the CPU into one layer each. Only what a stroke has just covered is painted and sent. */
+  private brushLayers(photo: Loaded, parts: Stroke[][]): GPUTexture {
+    const { device } = this.gpu
+    const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+    if (!parts.length) return (this.unbrushed ??= device.createTexture({ size: [1, 1, 1], format: 'r8unorm', usage }))
     const long = 1536
     const s = long / Math.max(photo.width, photo.height)
     const [w, h] = [Math.max(1, Math.round(photo.width * s)), Math.max(1, Math.round(photo.height * s))]
-    const key = JSON.stringify([photo.id, layers])
-    if (this.brushes?.key === key) return this.brushes.texture
-    const count = Math.max(1, layers.length)
-    let texture = this.brushes?.texture
-    if (!texture || texture.width !== w || texture.height !== h || texture.depthOrArrayLayers !== count) {
-      texture?.destroy()
-      texture = this.gpu.device.createTexture({
-        size: [w, h, count], format: 'r8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-      })
-    }
-    layers.forEach((strokes, layer) => {
-      this.gpu.device.queue.writeTexture({ texture: texture!, origin: [0, 0, layer] }, paint(strokes, w, h), { bytesPerRow: w }, [w, h])
+    const had = this.brushes?.photo === photo.id ? this.brushes : null
+    const fits = had?.texture.depthOrArrayLayers === parts.length
+    if (!fits) this.brushes?.texture.destroy()
+    const texture = fits ? had!.texture : device.createTexture({ size: [w, h, parts.length], format: 'r8unorm', usage })
+    const layers = parts.map((strokes, i) => {
+      const layer = had?.layers[i] ?? new BrushLayer(w, h)
+      const changed = layer.paint(strokes)
+      const area = fits ? changed : [0, 0, w, h]
+      if (area) {
+        const [left, top, right, bottom] = area
+        const bytes = layer.bytes.subarray(top * w + left, (bottom - 1) * w + right)
+        device.queue.writeTexture({ texture, origin: [left, top, i] }, bytes, { bytesPerRow: w }, [right - left, bottom - top])
+      }
+      return layer
     })
-    this.brushes = { key, texture }
+    this.brushes = { photo: photo.id, texture, layers }
     return texture
   }
 
@@ -254,10 +264,17 @@ export class Renderer {
     return this.alone(photo, () => this.drawWhole(name, photo, edit, outW, outH, uncropped))
   }
 
+  /** Whether `whole` would only have to finish the picture: everything heavier is as the edit wants it. */
+  developed(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, uncropped = false): boolean {
+    const bench = this.benches.get(name)
+    return bench?.width === outW && bench.height === outH && bench.keys.scene === this.sceneKey(photo, frame(edit, uncropped), outW, outH)
+      && (!edit.film.id || bench.keys.film === JSON.stringify(edit.film))
+  }
+
   private async drawWhole(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, uncropped: boolean): Promise<GPUTexture> {
     const bench = this.bench(name, outW, outH)
     const g = geometry(edit, photo.width, photo.height, uncropped)
-    const framed = uncropped ? { ...edit, crop: { ...edit.crop, x: 0, y: 0, w: 1, h: 1 } } : edit
+    const framed = frame(edit, uncropped)
     const sceneKey = this.sceneKey(photo, framed, outW, outH)
     if (bench.keys.scene !== sceneKey) {
       this.scene(bench, photo, framed, g, outW, outH, 0, 0)
@@ -298,34 +315,54 @@ export class Renderer {
 
   /**
    * Part of the photo at `outW` by `outH`, usually its full size. The film engine still gets the whole photo,
-   * so that light scattered in from outside the part, and the place of every grain, are right.
+   * so that light scattered in from outside the part, and the place of every grain, are right. Ends early with
+   * `Closed` when `stopped` says so, and what the bench held before is still there.
    */
-  part(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, region: Region, depth = 255): Promise<GPUTexture> {
-    return this.alone(photo, () => this.drawPart(name, photo, edit, outW, outH, region, depth))
+  part(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, region: Region, depth = 255, stopped = () => false): Promise<GPUTexture> {
+    return this.alone(photo, () => this.drawPart(name, photo, edit, outW, outH, region, depth, stopped))
   }
 
-  private async drawPart(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, [x, y, w, h]: Region, depth: number): Promise<GPUTexture> {
+  /** Whether `part` would only have to finish the picture. */
+  partDeveloped = (name: string, photo: Loaded, edit: Edit, outW: number, outH: number, region: Region) =>
+    this.benches.get(name)?.keys.part === this.partKey(photo, edit, outW, outH, region)
+
+  private partKey = (photo: Loaded, edit: Edit, outW: number, outH: number, region: Region) =>
+    JSON.stringify([this.sceneKey(photo, edit, outW, outH), edit.film.id && edit.film, region])
+
+  private async drawPart(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, region: Region, depth: number, stopped: () => boolean): Promise<GPUTexture> {
+    const [x, y, w, h] = region
     const g = geometry(edit, photo.width, photo.height)
-    const bench = this.bench(name, w, h)
-    const out = this.surface(bench, 'out')
-    const source = this.surface(bench, 'film')
-    if (edit.film.id) {
+    const ready = this.partDeveloped(name, photo, edit, outW, outH, region)
+    let bench = this.benches.get(name)!
+    if (ready) { /* Only the finish is left. */ } else if (edit.film.id) {
+      const content = this.sceneKey(photo, edit, outW, outH)
       const engine = await this.film()
       await engine.exclusive(async () => {
         const result = await engine.develop({
-          film: edit.film, width: outW, height: outH, content: this.content(this.sceneKey(photo, edit, outW, outH)),
+          film: edit.film, width: outW, height: outH, content: this.content(content),
           sensor: photo.sensor, headroom: 1, region: [x, y, w, h], slot: 1,
-          fill: (target) => this.tiles(photo, edit, g, outW, outH, [0, 0, outW, outH], target),
+          // The engine takes its input to be filled from here on. If it is not, the next must not pass for the same.
+          fill: (target) => this.tiles(photo, edit, g, outW, outH, [0, 0, outW, outH], target, stopped).catch((error) => {
+            this.contents.delete(content)
+            throw error
+          }),
         })
-        this.copy(result, source, [0, 0], [0, 0], [w, h])
+        bench = this.bench(name, w, h)
+        this.copy(result, this.surface(bench, 'film'), [0, 0], [0, 0], [w, h])
       })
-    } else await this.tiles(photo, edit, g, outW, outH, [x, y, w, h], source)
-    this.finish(source, out, edit, { outW, outH, x, y, scale: outW / g.width, depth })
+    } else {
+      bench = this.bench(name, w, h)
+      bench.keys = {}
+      await this.tiles(photo, edit, g, outW, outH, region, this.surface(bench, 'film'))
+    }
+    bench.keys = { part: this.partKey(photo, edit, outW, outH, region) }
+    const out = this.surface(bench, 'out')
+    this.finish(this.surface(bench, 'film'), out, edit, { outW, outH, x, y, scale: outW / g.width, depth })
     return out
   }
 
   /** Scene light for a region, made in tiles so that a large photo never needs all its stages at full size at once. */
-  private async tiles(photo: Loaded, edit: Edit, g: Geometry, outW: number, outH: number, [x, y, w, h]: Region, target: GPUTexture) {
+  private async tiles(photo: Loaded, edit: Edit, g: Geometry, outW: number, outH: number, [x, y, w, h]: Region, target: GPUTexture, stopped = () => false) {
     for (let ty = 0; ty < h; ty += TILE)
       for (let tx = 0; tx < w; tx += TILE) {
         const [cw, ch] = [Math.min(TILE, w - tx), Math.min(TILE, h - ty)]
@@ -333,6 +370,7 @@ export class Renderer {
         const scene = this.scene(bench, photo, edit, g, outW, outH, x + tx - MARGIN, y + ty - MARGIN)
         this.copy(scene, target, [MARGIN, MARGIN], [tx, ty], [cw, ch])
         await this.gpu.device.queue.onSubmittedWorkDone()
+        if (stopped()) throw new Closed()
       }
     this.drop('tile')
   }
@@ -401,47 +439,4 @@ export class Renderer {
     buffer.destroy()
     return sum
   }
-}
-
-/** Strokes as coverage, one byte a pixel. Each stroke builds up to its flow, then adds to or erases what is there. */
-function paint(strokes: Stroke[], w: number, h: number): Uint8Array<ArrayBuffer> {
-  const total = new Float32Array(w * h)
-  const stroke = new Float32Array(w * h)
-  for (const s of strokes) {
-    const r = Math.max(0.75, s.size * h)
-    const hard = r * (1 - Math.min(0.98, s.feather / 100))
-    let [left, top, right, bottom] = [w, h, 0, 0]
-    const dab = (cx: number, cy: number) => {
-      const [x0, x1] = [Math.max(0, Math.floor(cx - r)), Math.min(w - 1, Math.ceil(cx + r))]
-      const [y0, y1] = [Math.max(0, Math.floor(cy - r)), Math.min(h - 1, Math.ceil(cy + r))]
-      left = Math.min(left, x0); right = Math.max(right, x1); top = Math.min(top, y0); bottom = Math.max(bottom, y1)
-      for (let y = y0; y <= y1; y++)
-        for (let x = x0; x <= x1; x++) {
-          const d = Math.hypot(x - cx, y - cy)
-          if (d >= r) continue
-          const t = d <= hard ? 1 : 1 - (d - hard) / (r - hard)
-          const v = t * t * (3 - 2 * t)
-          const i = y * w + x
-          if (v > stroke[i]) stroke[i] = v
-        }
-    }
-    const p = s.points
-    for (let i = 0; i < p.length; i += 2) {
-      const [x, y] = [p[i] * w, p[i + 1] * h]
-      if (i === 0) dab(x, y)
-      else {
-        const [px, py] = [p[i - 2] * w, p[i - 1] * h]
-        const n = Math.max(1, Math.ceil(Math.hypot(x - px, y - py) / Math.max(1, r * 0.2)))
-        for (let k = 1; k <= n; k++) dab(px + ((x - px) * k) / n, py + ((y - py) * k) / n)
-      }
-    }
-    for (let y = top; y <= bottom; y++)
-      for (let x = left; x <= right; x++) {
-        const i = y * w + x
-        const v = (stroke[i] * s.flow) / 100
-        total[i] = s.erase ? total[i] * (1 - v) : 1 - (1 - total[i]) * (1 - v)
-        stroke[i] = 0
-      }
-  }
-  return Uint8Array.from(total, (v) => Math.round(v * 255))
 }

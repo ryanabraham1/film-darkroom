@@ -4,6 +4,7 @@ import type { Decoded } from '../engine/decode.worker'
 import type { CameraSensor } from '../engine/film'
 import { geometry, toSource } from '../engine/geometry'
 import { Gpu } from '../engine/gpu'
+import { Pace } from '../engine/pace'
 import { Closed, Renderer, type Loaded } from '../engine/renderer'
 import { VIEW, VIEW_SHADER } from '../engine/shaders'
 import { openFile } from './db'
@@ -253,6 +254,10 @@ let settle = 0
 let frame = 0
 /** The view has been drawn but not yet in full detail. Thumbnails wait for that. */
 let unsettled = false
+/** How finely to draw while a control is held, without a film and with one, which is the heavier by far. */
+const paces = [new Pace(0), new Pace(2)]
+/** The view was last drawn smaller than it is shown, to keep up with the hand. */
+let rough = false
 
 export function attach(next: HTMLCanvasElement | null) {
   canvas = next
@@ -277,7 +282,8 @@ async function paintAll() {
       again = false
       await paintOnce()
     } while (again)
-    settle = window.setTimeout(() => void settled(), 160)
+    // A hand that only pauses should not have to wait for all of the detail.
+    settle = window.setTimeout(() => void settled(), live ? 350 : 160)
   } catch (error) {
     if (error instanceof Closed) return
     console.error(error)
@@ -303,14 +309,18 @@ export function beforeEdit(edit: Edit): Edit {
 
 const detailKey = (edit: Edit, id: string) => `${id}${JSON.stringify(edit)}`
 
-async function paintOnce() {
+/** Draws the view. While a control is held it may be drawn smaller, unless `fully`. */
+async function paintOnce(fully = false) {
   const { loaded } = state
   if (!canvas || !loaded || state.view !== 'develop' || canvas.clientWidth < 80) return
   const r = await renderer()
   if (!canvas || state.loaded !== loaded) return
+  const start = performance.now()
   const edit = currentEdit()
   const cropping = state.tool === 'crop'
   const [w, h] = fitted(edit, loaded)
+  let pace: Pace | undefined
+  rough = false
   const layers: Layer[] = []
   const full: Layer['clip'] = [0, 0, canvas.clientWidth, canvas.clientHeight]
   const add = (texture: GPUTexture, half: 0 | 1 | 2, extra: Partial<Layer> = {}) => {
@@ -334,16 +344,32 @@ async function paintOnce() {
     addDetail(details.before, beforeEdit(edit), half)
   }
   if (state.compare !== 'before' || cropping) {
-    const out = await r.whole('fit', loaded, edit, w, h, cropping)
+    // Settings that only finish the picture are quick at any size. The rest have the scene or the film made again.
+    if (!fully && live && !r.developed('fit', loaded, edit, w, h, cropping)) pace = paces[edit.film.id ? 1 : 0]
+    // Below 800 pixels little time is left to save, and the picture gets too soft to judge.
+    const scale = pace ? Math.max(pace.scale, Math.min(1, 800 / Math.max(w, h))) : 1
+    rough = scale < 1
+    const [name, dw, dh] = rough ? ['draft', Math.max(16, Math.round(w * scale)), Math.max(16, Math.round(h * scale))] as const : ['fit', w, h] as const
+    const out = await r.whole(name, loaded, edit, dw, dh, cropping)
     const index = edit.masks.findIndex((m) => m.id === state.mask)
     const show = state.tool === 'masks' && state.overlay && index >= 0
     const half = state.compare === 'split' && !cropping ? 2 : 0
-    const mask = show ? await r.mask('fit', loaded, edit, index, w, h) : undefined
+    const mask = show ? await r.mask(name, loaded, edit, index, dw, dh) : undefined
     add(out, half, { mask })
-    if (!mask) addDetail(details.after, edit, half)
+    if (!mask) {
+      const detail = details.after
+      if (detail && !cropping && state.zoom !== 'fit' && detail.key !== detailKey(edit, loaded.id) && r.partDeveloped('detail after', loaded, edit, ...detail.full, detail.region)) {
+        detail.texture = await r.part('detail after', loaded, edit, ...detail.full, detail.region)
+        detail.key = detailKey(edit, loaded.id)
+      }
+      addDetail(detail, edit, half)
+    }
   }
   if (state.loaded !== loaded) return
   present(r.gpu, layers)
+  // One frame at a time: frames sent faster than they are drawn only queue up, and the picture trails the hand.
+  await r.gpu.device.queue.onSubmittedWorkDone()
+  pace?.took(performance.now() - start)
 }
 
 function present(gpu: Gpu, layers: Layer[]) {
@@ -416,7 +442,7 @@ async function sharpen(r: Renderer, loaded: Loaded, edit: Edit, half: 0 | 1 | 2,
   if (had?.key === key && had.full[0] === W && had.region[0] <= seen[0] && had.region[1] <= seen[1] && had.region[0] + had.region[2] >= seen[2] && had.region[1] + had.region[3] >= seen[3]) return false
   const [x0, y0] = [Math.max(0, seen[0] - pad), Math.max(0, seen[1] - pad)]
   const region: Region = [x0, y0, Math.min(W, seen[2] + pad) - x0, Math.min(H, seen[3] + pad) - y0]
-  const texture = await r.part(`detail ${which}`, loaded, edit, W, H, region)
+  const texture = await r.part(`detail ${which}`, loaded, edit, W, H, region, 255, () => again)
   details[which] = { key, texture, region, full: [W, H] }
   return true
 }
@@ -430,11 +456,12 @@ async function settled() {
   const edit = currentEdit()
   try {
     painting = true
-    if (state.zoom !== 'fit' && state.tool !== 'crop') {
+    if (rough) await paintOnce(true)
+    if (!again && state.zoom !== 'fit' && state.tool !== 'crop') {
       let drawn = false
       if (state.compare !== 'before') drawn = await sharpen(r, loaded, edit, state.compare === 'split' ? 2 : 0)
       if (!again && state.compare !== 'off') drawn = (await sharpen(r, loaded, beforeEdit(edit), state.compare === 'split' ? 1 : 0, 'before')) || drawn
-      if (drawn && !again) await paintOnce()
+      if (drawn && !again) await paintOnce(true)
     }
     if (!again && state.tool !== 'crop' && canvas && state.loaded === loaded) {
       const [w, h] = fitted(edit, loaded)

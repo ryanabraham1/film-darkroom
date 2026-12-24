@@ -14,7 +14,7 @@ export class Gpu {
     this.name = name
     this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear' })
     void device.lost.then((info) => {
-      if (info.reason === 'destroyed') return
+      // Nothing here destroys the device, so that reason too means it was lost: Chrome gives it when its GPU process ends.
       this.lost = info.message || 'The graphics device stopped responding.'
       this.onLost(this.lost)
     })

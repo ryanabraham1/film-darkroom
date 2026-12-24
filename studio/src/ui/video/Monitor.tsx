@@ -224,7 +224,7 @@ export function Monitor() {
     watch.observe(canvas.current!)
     const off = onPlaced(() => again((n) => n + 1))
     // One plain message when the graphics device is lost: nothing can be drawn until the page is loaded again.
-    void studio().then((s) => s.gpu.device.lost).then((why) => why.reason !== 'destroyed' && setGone(true), () => {})
+    void studio().then((s) => s.gpu.device.lost).then(() => setGone(true), () => {})
     return () => { watch.disconnect(); off(); attach(null) }
   }, [])
   const spotOf = (e: { clientX: number; clientY: number; currentTarget: Element }) => {

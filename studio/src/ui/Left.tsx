@@ -22,17 +22,19 @@ function useSheet(shown: FilmInfo[], visible: React.RefObject<Set<string>>) {
     const edit = currentEdit()
     const plain: Edit = { ...edit, masks: [], spots: [], effects: neutral().effects }
     const key = JSON.stringify([loaded.id, { ...plain, film: null }])
+    const failed = new Set<string>()
     void (async () => {
       await new Promise((r) => setTimeout(r, 250))
       for (;;) {
-        const next = [null, ...shown].find((f) => visible.current!.has(f?.id ?? 'none') && sheet.get(f?.id ?? 'none')?.key !== key)
+        const next = [null, ...shown].find((f) => visible.current!.has(f?.id ?? 'none') && !failed.has(f?.id ?? 'none') && sheet.get(f?.id ?? 'none')?.key !== key)
         if (next === undefined || run.current !== mine || session().loaded !== loaded) return
         if (busy()) {
           await new Promise((r) => setTimeout(r, 60))
           continue
         }
-        const film = { ...neutral().film, id: next?.id ?? null, format: next && /^instax/.test(next.id) ? next.format : '35mm' }
-        const blob = await small(loaded, { ...plain, film }, 288, 'sheet').catch(() => null)
+        // Grain cannot be seen this small, and making it for each film would drop that of the photo's own.
+        const film = { ...neutral().film, grain: 0, id: next?.id ?? null, format: next && /^instax/.test(next.id) ? next.format : '35mm' }
+        const blob = await small(loaded, { ...plain, film }, 288, 'sheet').catch(() => (failed.add(next?.id ?? 'none'), null))
         if (run.current !== mine) return
         if (blob) {
           sheet.set(next?.id ?? 'none', { key, blob })

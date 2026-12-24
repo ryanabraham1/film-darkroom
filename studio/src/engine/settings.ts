@@ -80,11 +80,11 @@ const SCALES: Record<(typeof ADJUST)[number], number> = {
   saturation: 0.01, texture: 0.01, clarity: 0.01, dehaze: 0.01, sharpness: 0.01, noise: 0.01,
 }
 
-/** The masks and their parts as flat numbers. Brush parts are numbered in the order `brushParts` lists them. */
-export function maskParams(masks: Mask[]) {
+/** The masks and their parts as flat numbers. Brush parts are numbered in the order `brushParts` lists those of `all`. */
+export function maskParams(masks: Mask[], all = masks) {
   const heads: number[] = []
   const parts: number[] = []
-  let layer = 0
+  const brushes = brushParts(all)
   let count = 0
   for (const mask of masks) {
     heads.push(mask.invert ? 1 : 0, count, mask.parts.length, mask.amount / 100, ...ADJUST.map((k) => mask.adjust[k] * SCALES[k]))
@@ -96,7 +96,7 @@ export function maskParams(masks: Mask[]) {
       row[2] = p.invert ? 1 : 0
       row[3] = p.feather / 100
       p.shape.forEach((v, i) => (row[4 + i] = i === 4 ? (v * Math.PI) / 180 : v))
-      if (p.kind === 'brush') row[9] = layer++
+      if (p.kind === 'brush') row[9] = brushes.indexOf(p.strokes)
       p.tones.forEach((v, i) => (row[10 + i] = v))
       row[14] = 0.02 + (p.reach / 100) * 0.22
       row[15] = p.colors.length
