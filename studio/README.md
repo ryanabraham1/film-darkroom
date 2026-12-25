@@ -53,6 +53,14 @@ While a control is held, the view is drawn as finely as keeps up with the hand, 
 Curves for films added here were fitted to the same sheets, so for those the first three rows show a good fit, not a
 prediction. The last row is two simulations differing, and does not say which is nearer to film.
 
+### Healing
+
+**Heal** covers what is clicked or painted over, in one stroke for a wire or a scratch. Where to copy from is found by
+itself: the place whose surroundings best continue those of the stroke, that is as smooth or rough, holds nothing else
+and is not healed itself. Edges running through are matched to the pixel. **/** takes the next best place, and the dark
+dot can be dragged to choose one by hand. A retouch that is moved or resized looks again, unless its place was chosen
+by hand. Healing takes texture from there and light from around the stroke; **Clone** copies as it is.
+
 Not included for photos: AI tools, automatic perspective, lens profiles by model, panorama and HDR merging, soft proofing.
 
 ## Video

@@ -2,7 +2,8 @@
 import { apply as times, oklab } from '../engine/color'
 import { fitCrop, frameSize } from '../engine/geometry'
 import { whiteMatrix } from '../engine/settings'
-import { newMaskAdjust, newPart, set, uid, type Mask, type MaskAdjust, type MaskKind, type MaskOp, type MaskPart, type Spot } from '../state/edit'
+import { newMaskAdjust, newPart, set, uid, type Mask, type MaskAdjust, type MaskKind, type MaskOp, type MaskPart } from '../state/edit'
+import { another, follows, healing } from '../state/heal'
 import { photoById } from '../state/library'
 import { apply, change, currentEdit, dropHeld, preview, resetPaths, sceneColor, session, setSession, useEdit, useSession } from '../state/session'
 import { Chips, EditSlider, Icon, Pick, Slider } from './bits'
@@ -104,8 +105,6 @@ export function CropPanel() {
 
 // --- Healing ------------------------------------------------------------------------------------------------------
 
-export const healing = { mode: 'heal' as Spot['mode'], radius: 0.02, feather: 40, opacity: 100 }
-
 export function HealPanel() {
   const spots = useEdit((e) => e.spots)
   const { spot: chosen } = useSession((s) => s)
@@ -114,8 +113,9 @@ export function HealPanel() {
   const now = spot ?? healing
   const put = (key: 'radius' | 'feather' | 'opacity', v: number, held: boolean) => {
     Object.assign(healing, { [key]: v })
-    if (spot) change('Healing', `spots.${i}.${key}`, v, held)
-    else setSession({ spot: null })
+    if (!spot) return setSession({ spot: null })
+    change('Healing', `spots.${i}.${key}`, v, held)
+    if (key === 'radius' && !held) follows(spot.id, 'Healing')
   }
   return (
     <div className="scroll">
@@ -123,18 +123,22 @@ export function HealPanel() {
         <div className="head"><h2>Healing</h2><button className="plain" disabled={!spots.length} onClick={() => resetPaths('Reset healing', ['spots'])}>Remove all</button></div>
         <Chips label="Kind" value={now.mode} options={[['heal', 'Heal'], ['clone', 'Clone']]} onPick={(v) => {
           healing.mode = v
-          if (spot) change('Healing', `spots.${i}.mode`, v)
-          else setSession({ spot: null })
+          if (!spot) return setSession({ spot: null })
+          change('Healing', `spots.${i}.mode`, v)
+          follows(spot.id, 'Healing')
         }} />
         <div className="gap" />
         <Slider label="Size" value={now.radius * 1000} min={2} max={150} start={20} onHold={(v) => put('radius', v / 1000, true)} onDone={(v) => put('radius', v / 1000, false)} />
         <Slider label="Feather" value={now.feather} min={0} max={100} start={40} onHold={(v) => put('feather', v, true)} onDone={(v) => put('feather', v, false)} />
         <Slider label="Opacity" value={now.opacity} min={0} max={100} start={100} onHold={(v) => put('opacity', v, true)} onDone={(v) => put('opacity', v, false)} />
         <p className="quiet" style={{ marginTop: 8 }}>
-          {spot ? 'Drag the dashed circle to choose where it copies from. Press Delete to remove it.' : 'Click a spot to cover it. Use [ and ] to change the size.'}
+          {spot ? 'Not right? Press / to copy from somewhere else, or drag the dark dot to choose where. Delete removes it.' : 'Click a spot or paint over what should go. Use [ and ] to change the size.'}
         </p>
-        {spot && <button className="soft" style={{ marginTop: 6 }} onClick={() => removeSpot()}>Remove this spot</button>}
-        {spots.length > 0 && <p className="quiet small" style={{ marginTop: 6 }}>{spots.length} {spots.length === 1 ? 'spot' : 'spots'}</p>}
+        {spot && <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+          <button className="soft" title="Copy from another place (/)" onClick={() => another()}>Try another place</button>
+          <button className="soft" onClick={() => removeSpot()}>Remove</button>
+        </div>}
+        {spots.length > 0 && <p className="quiet small" style={{ marginTop: 6 }}>{spots.length} {spots.length === 1 ? 'retouch' : 'retouches'}</p>}
       </section>
     </div>
   )

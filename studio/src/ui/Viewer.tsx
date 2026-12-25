@@ -1,7 +1,9 @@
 // The photo, and what is drawn and dragged on top of it.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { covered, frameSize, fromSource, geometry, toSource, type Geometry } from '../engine/geometry'
-import { set, uid, type Edit, type Stroke } from '../state/edit'
+import { pathOf } from '../engine/heal'
+import { set, type Edit, type Spot, type Stroke } from '../state/edit'
+import { follows, healAlong, healing, withSpot } from '../state/heal'
 import { photoById, thumbUrl, useLibrary } from '../state/library'
 import {
   apply, attach, clampCenter, currentEdit, draw, locate, openPhoto, outputSize, placement, preview, session, setSession, useEdit, useSession,
@@ -9,7 +11,7 @@ import {
 } from '../state/session'
 import { Icon } from './bits'
 import { FlagButtons, RatingOf } from './Library'
-import { brush, cropRatio, healing, straighten } from './Tools'
+import { brush, cropRatio, straighten } from './Tools'
 
 type Drag = { move: (e: PointerEvent) => void; end: (e: PointerEvent, moved: boolean) => void }
 
@@ -233,58 +235,88 @@ function MaskShapes({ s, edit }: { s: Space; edit: Edit }) {
   )
 }
 
+/** A line on the photo as an SVG path on the canvas. One of a single point shows as a dot, given round ends. */
+const drawn = (s: Space, points: number[]) => {
+  let d = ''
+  for (let i = 0; i < points.length; i += 2) {
+    const [x, y] = s.at(points[i], points[i + 1])
+    d += `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`
+  }
+  return points.length > 2 ? d : `${d}h0.01`
+}
+
+/** What a healing stroke covers, while it is painted and until it is healed. */
+const Painted = ({ s, points, radius }: { s: Space; points: number[]; radius: number }) => (
+  <path d={drawn(s, points)} fill="none" stroke="#fff" strokeOpacity="0.4" strokeWidth={Math.max(3, radius * 2 * s.heights)} strokeLinecap="round" strokeLinejoin="round" />
+)
+
+/** The outline of a stroke: a wide line with a slightly narrower one cut out of it. */
+function Edge({ id, d, width, color }: { id: string; d: string; width: number; color: string }) {
+  const line = { d, fill: 'none', strokeLinecap: 'round', strokeLinejoin: 'round' } as const
+  return (
+    <g pointerEvents="none" stroke="none">
+      <mask id={id} maskUnits="userSpaceOnUse" x="0" y="0" width="100%" height="100%">
+        <path {...line} stroke="#fff" strokeWidth={width + 1.5} /><path {...line} stroke="#000" strokeWidth={Math.max(0, width - 1.5)} />
+      </mask>
+      <rect width="100%" height="100%" fill={color} mask={`url(#${id})`} />
+    </g>
+  )
+}
+
+// Only the dots can be taken hold of, so that it stays possible to paint right beside what has been healed.
+const Pin = ({ at, fill, label, onDown }: { at: [number, number]; fill: string; label: string; onDown: (e: React.PointerEvent) => void }) => (
+  <g style={{ cursor: 'grab' }} onPointerDown={onDown}>
+    <title>{label}</title>
+    <circle cx={at[0]} cy={at[1]} r="9" fill="transparent" stroke="none" />
+    <circle cx={at[0]} cy={at[1]} r="4.500" fill={fill} stroke="#fff" strokeWidth="1.5" />
+  </g>
+)
+
 function Spots({ s, edit }: { s: Space; edit: Edit }) {
   const chosen = useSession((x) => x.spot)
-  const drag = (i: number, source: boolean) => (e: React.PointerEvent) => {
+  const drag = (spot: Spot, source: boolean) => (e: React.PointerEvent) => {
     if (!main(e)) return
     e.stopPropagation()
     e.preventDefault()
     const from = locate(e.clientX, e.clientY)
-    const spot = edit.spots[i]
     setSession({ spot: spot.id })
-    let last = edit
+    let to: Partial<Spot> | null = null
     follow(e, {
       move: (m) => {
-        const to = locate(m.clientX, m.clientY)
-        if (!to || !from) return
-        const [dx, dy] = [to.x - from.x, to.y - from.y]
-        last = set(edit, `spots.${i}`, source ? { ...spot, sx: spot.sx + dx, sy: spot.sy + dy } : { ...spot, x: spot.x + dx, y: spot.y + dy, sx: spot.sx + dx, sy: spot.sy + dy })
-        preview(last)
+        const now = locate(m.clientX, m.clientY)
+        if (!now || !from) return
+        const [dx, dy] = [now.x - from.x, now.y - from.y]
+        to = { sx: spot.sx + dx, sy: spot.sy + dy, ...(source ? { auto: false } : { x: spot.x + dx, y: spot.y + dy }) }
+        preview(withSpot(currentEdit(), spot.id, to))
       },
-      end: () => last !== edit && apply('Move spot', last),
+      end: () => {
+        if (!to) return
+        apply('Move spot', withSpot(currentEdit(), spot.id, to))
+        if (!source) follows(spot.id, 'Move spot')
+      },
     })
   }
   return (
-    <g fill="transparent" stroke="#fff" strokeWidth="1.5">
-      {edit.spots.map((spot, i) => {
-        const [a, b] = [s.at(spot.x, spot.y), s.at(spot.sx, spot.sy)]
-        const r = Math.max(4, spot.radius * s.heights)
+    <g>
+      {edit.spots.map((spot) => {
+        const a = s.at(spot.x, spot.y)
         const on = spot.id === chosen
-        const n = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1
+        const label = spot.mode === 'heal' ? 'Healed here' : 'Cloned here'
+        if (!on) return <g key={spot.id} opacity="0.7"><Pin at={a} fill="#8a8a8a" label={label} onDown={drag(spot, false)} /></g>
+        const b = s.at(spot.sx, spot.sy)
+        const width = Math.max(8, spot.radius * 2 * s.heights)
         return (
-          <g key={spot.id} opacity={on ? 1 : 0.65}>
-            <circle cx={a[0]} cy={a[1]} r={r} style={{ cursor: 'grab' }} stroke={on ? '#e8a33d' : '#fff'} onPointerDown={drag(i, false)}><title>{spot.mode === 'heal' ? 'Healed spot' : 'Cloned spot'}</title></circle>
-            {on && <>
-              <circle cx={b[0]} cy={b[1]} r={r} strokeDasharray="5 4" style={{ cursor: 'grab' }} onPointerDown={drag(i, true)}><title>Copied from here</title></circle>
-              {n > r * 2 && <path d={`M${a[0] + ((b[0] - a[0]) / n) * r} ${a[1] + ((b[1] - a[1]) / n) * r}L${b[0] - ((b[0] - a[0]) / n) * r} ${b[1] - ((b[1] - a[1]) / n) * r}`} pointerEvents="none" />}
-            </>}
+          <g key={spot.id}>
+            <Edge id={`to-${spot.id}`} d={drawn(s, pathOf(spot))} width={width} color="#e8a33d" />
+            <Edge id={`from-${spot.id}`} d={drawn(s, pathOf({ ...spot, x: spot.sx, y: spot.sy }))} width={width} color="#fff" />
+            <path d={`M${b[0]} ${b[1]}L${a[0]} ${a[1]}`} stroke="#fff" strokeWidth="1.25" strokeDasharray="4 4" opacity="0.8" pointerEvents="none" />
+            <Pin at={b} fill="#1b1b1b" label="Copied from here" onDown={drag(spot, true)} />
+            <Pin at={a} fill="#e8a33d" label={label} onDown={drag(spot, false)} />
           </g>
         )
       })}
     </g>
   )
-}
-
-/** Puts a new spot down and copies from beside it, on whichever side stays on the photo. */
-function addSpot(x: number, y: number) {
-  const { loaded } = session()
-  if (!loaded) return
-  const edit = currentEdit()
-  const step = (healing.radius * 2.6 * loaded.height) / loaded.width
-  const sx = x + step + healing.radius < 1 ? x + step : x - step
-  const spot = { id: uid(), mode: healing.mode, x, y, sx, sy: y, radius: healing.radius, feather: healing.feather, opacity: healing.opacity }
-  apply(healing.mode === 'heal' ? 'Heal' : 'Clone', { ...edit, spots: [...edit.spots, spot] })
-  setSession({ spot: spot.id })
 }
 
 function paintStroke(press: React.PointerEvent, first: { x: number; y: number }, erase: boolean, heights: number) {
@@ -369,6 +401,28 @@ export function Viewer() {
   const brushing = s.tool === 'masks' && part?.kind === 'brush'
   const hand = space_ || (s.zoom !== 'fit' && s.tool === 'adjust')
 
+  const [mend, setMend] = useState<{ points: number[]; radius: number } | null>(null)
+  const healStroke = (press: React.PointerEvent, from: { x: number; y: number }) => {
+    const how = { ...healing }
+    const aspect = s.loaded!.width / s.loaded!.height
+    let points = [from.x, from.y]
+    setMend({ points, radius: how.radius })
+    follow(press, {
+      move: (e) => {
+        const to = locate(e.clientX, e.clientY)
+        const n = points.length
+        if (!to || Math.hypot((to.x - points[n - 2]) * aspect, to.y - points[n - 1]) * view!.heights < 3) return
+        points = [...points, to.x, to.y]
+        setMend({ points, radius: how.radius })
+      },
+      end: () => {
+        setMend(null)
+        healAlong(points, how)
+      },
+    })
+  }
+  useEffect(() => setMend(null), [s.photoId])
+
   const down = (e: React.PointerEvent) => {
     if (e.button > 1 || !e.isPrimary || !p || !s.loaded) return
     ;(document.activeElement as HTMLElement | null)?.blur?.()
@@ -382,7 +436,7 @@ export function Viewer() {
     }
     if (!hand && e.button === 0) {
       if (s.tool === 'heal') {
-        if (at.inside) addSpot(at.x, at.y)
+        if (at.inside) healStroke(e, at)
         return
       }
       if (brushing) return paintStroke(e, at, brush.erase !== e.altKey, view!.heights)
@@ -434,7 +488,10 @@ export function Viewer() {
       <canvas ref={canvas} role="img" aria-label={photoById(s.photoId)?.name ?? 'Photo'} style={{ visibility: s.loaded ? 'visible' : 'hidden' }} />
       {p && s.tool === 'crop' && <CropFrame p={p} edit={edit} />}
       {view && s.tool === 'masks' && !s.picking && <svg className="over" pointerEvents="none"><g pointerEvents="auto"><MaskShapes s={view} edit={edit} /></g></svg>}
-      {view && s.tool === 'heal' && <svg className="over" pointerEvents="none"><g pointerEvents="auto"><Spots s={view} edit={edit} /></g></svg>}
+      {view && s.tool === 'heal' && <svg className="over" pointerEvents="none">
+        {[...s.mending, ...(mend ? [mend] : [])].map((m, i) => <Painted key={i} s={view} {...m} />)}
+        <g pointerEvents={mend ? 'none' : 'auto'}><Spots s={view} edit={edit} /></g>
+      </svg>}
       {ring && pointer && (
         <svg className="over" pointerEvents="none" fill="none" stroke="#fff" strokeWidth="1.25">
           <circle cx={pointer.x} cy={pointer.y} r={ring.r} style={{ filter: 'drop-shadow(0 0 1px #000)' }} />

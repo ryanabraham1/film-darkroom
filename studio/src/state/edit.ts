@@ -107,6 +107,10 @@ export interface Spot {
   y: number
   sx: number
   sy: number
+  /** The painted line, as steps from (x, y) in turn across and down. Without one it is a round spot, as older edits have. */
+  path?: number[]
+  /** The place it copies from was found for it, and is found again when it moves. */
+  auto?: boolean
   radius: number
   feather: number
   opacity: number

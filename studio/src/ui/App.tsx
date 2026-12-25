@@ -7,7 +7,8 @@ import { Dialog, Icon } from './bits'
 import { ExportDialog } from './ExportDialog'
 import { Grading, Left, redo, undo } from './Left'
 import { AddButton, Library } from './Library'
-import { brush, CropPanel, HealPanel, healing, MasksPanel, removeSpot } from './Tools'
+import { brush, CropPanel, HealPanel, MasksPanel, removeSpot } from './Tools'
+import { another, healing } from '../state/heal'
 import { Filmstrip, ViewBar, Viewer } from './Viewer'
 
 /** Video is loaded only when it is opened: many people come only for photos. */
@@ -115,7 +116,7 @@ function CopyDialog({ id, onClose }: { id: string; onClose: () => void }) {
   )
 }
 
-const KEYS = [['Library, Develop', 'G, D'], ['Previous or next photo', '← →'], ['Fit or 100%', 'Z, click'], ['Before', '\\'], ['Side by side', 'Y'], ['Crop', 'R'], ['Heal', 'Q'], ['Masks', 'M'], ['Mask overlay', 'O'], ['Brush size', '[ ]'],
+const KEYS = [['Library, Develop', 'G, D'], ['Previous or next photo', '← →'], ['Fit or 100%', 'Z, click'], ['Before', '\\'], ['Side by side', 'Y'], ['Crop', 'R'], ['Heal', 'Q'], ['Heal from elsewhere', '/'], ['Masks', 'M'], ['Mask overlay', 'O'], ['Brush size', '[ ]'],
   ['Clipping', 'J'], ['Rate', '1 to 5, 0'], ['Pick, reject, neither', 'P, X, U'], ['Color label', '6 to 9'], ['Undo, redo', 'Ctrl Z, Ctrl Shift Z'], ['Copy, paste settings', 'Ctrl Shift C, V'], ['Export', 'Ctrl E'], ['Move the photo', 'Space and drag'], ['Black and white', 'V']]
 
 function About({ onClose }: { onClose: () => void }) {
@@ -257,6 +258,7 @@ export function App() {
           setSession({ part: s.part })
         } else if (k === 'escape') s.picking ? setSession({ picking: null }) : setSession({ tool: 'adjust' })
         else if (k === 'enter' && s.tool === 'crop' && el.tagName !== 'BUTTON') setSession({ tool: 'adjust' })
+        else if (k === '/' && s.tool === 'heal') another()
         else if ((k === 'delete' || k === 'backspace') && s.tool === 'heal') removeSpot()
         else if ((k === 'arrowleft' || k === 'arrowright') && el.tagName !== 'INPUT') step(k === 'arrowleft' ? -1 : 1)
         else return

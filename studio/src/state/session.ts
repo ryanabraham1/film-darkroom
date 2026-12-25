@@ -32,6 +32,8 @@ interface SessionState {
   part: string | null
   overlay: boolean
   spot: string | null
+  /** Healing strokes that are still being worked out. */
+  mending: { points: number[]; radius: number }[]
   /** A color or white picker waiting for a click on the photo. */
   picking: null | { hint: string; pick: (u: number, v: number) => void }
   histogram: Uint32Array | null
@@ -43,7 +45,7 @@ interface SessionState {
 
 let state: SessionState = {
   view: 'library', photoId: null, status: null, error: null, loaded: null, tool: 'adjust', compare: 'off', zoom: 'fit',
-  center: [0.5, 0.5], clipping: false, mask: null, part: null, overlay: true, spot: null, picking: null, histogram: null,
+  center: [0.5, 0.5], clipping: false, mask: null, part: null, overlay: true, spot: null, mending: [], picking: null, histogram: null,
   exporting: false, copied: null, sheet: 0,
 }
 const listeners = new Set<() => void>()
@@ -139,7 +141,7 @@ export async function openPhoto(id: string) {
   stopDecoding = null
   const old = state.loaded
   setSession({
-    view: 'develop', photoId: id, loaded: null, status: 'Opening', error: null, histogram: null, mask: null, part: null, spot: null,
+    view: 'develop', photoId: id, loaded: null, status: 'Opening', error: null, histogram: null, mask: null, part: null, spot: null, mending: [],
     picking: null, compare: 'off', zoom: 'fit', center: [0.5, 0.5], tool: state.tool === 'crop' ? 'adjust' : state.tool,
   })
   // The last photo's thumbnail may still be owed. It is drawn from what is loaded, then that is let go.

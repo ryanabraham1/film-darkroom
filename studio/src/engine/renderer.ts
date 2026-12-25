@@ -8,8 +8,9 @@ import type { Decoded } from './decode.worker'
 import { FilmEngine, mediumOf, scanLight, type CameraSensor } from './film'
 import { geometry, type Geometry } from './geometry'
 import { fromHalf, type Gpu } from './gpu'
+import { packSpots, type Area, type Piece } from './heal'
 import {
-  activeMasks, brushParts, curveTable, finishParams, maskParams, placeParams, sceneParams, spotParams, type PhotoFacts,
+  activeMasks, brushParts, curveTable, finishParams, maskParams, placeParams, sceneParams, type PhotoFacts,
 } from './settings'
 import {
   BLUR, BLUR_SHADER, COUNT_SHADER, FINISH_SHADER, HALVE, NOISE, NOISE_SHADER, PACK_SHADER, PLACE_SHADER, SCENE_SHADER, UPLOAD,
@@ -167,7 +168,7 @@ export class Renderer {
     const { width, height } = bench
     if (bench.keys.place !== placeKey) {
       gpu.run(encoder, gpu.compute(PLACE_SHADER), [
-        this.params(placeParams(edit, g, at)), this.params(spotParams(edit)), photo.photo.createView(), gpu.sampler, placed.createView(),
+        this.params(placeParams(edit, g, at)), this.params(packSpots(spots, g.aspect, photo.height)), photo.photo.createView(), gpu.sampler, placed.createView(),
       ], width, height)
       bench.keys = { place: placeKey }
     }
@@ -418,6 +419,29 @@ export class Renderer {
     const data = await gpu.read(out, size)
     out.destroy()
     return data
+  }
+
+  /** Part of the photo as it was decoded, at 1 / 2^level of its size or the smallest there is, for a search to look through. */
+  async piece(photo: Loaded, level: number, [x0, y0, x1, y1]: Area): Promise<Piece> {
+    if (photo.closed) throw new Closed()
+    const { device } = this.gpu
+    const mip = Math.min(level, photo.photo.mipLevelCount - 1)
+    const [width, height] = [Math.max(1, photo.width >> mip), Math.max(1, photo.height >> mip)]
+    const [x, y] = [Math.min(width - 1, Math.floor(x0 * width)), Math.min(height - 1, Math.floor(y0 * height))]
+    const [w, h] = [Math.max(1, Math.min(width, Math.ceil(x1 * width)) - x), Math.max(1, Math.min(height, Math.ceil(y1 * height)) - y)]
+    const row = Math.ceil((w * 8) / 256) * 256
+    const buffer = device.createBuffer({ size: row * h, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+    const encoder = device.createCommandEncoder()
+    encoder.copyTextureToBuffer({ texture: photo.photo, mipLevel: mip, origin: [x, y] }, { buffer, bytesPerRow: row }, [w, h])
+    device.queue.submit([encoder.finish()])
+    await buffer.mapAsync(GPUMapMode.READ)
+    const half = new Uint16Array(buffer.getMappedRange())
+    const rgb = new Float32Array(w * h * 3)
+    for (let j = 0, o = 0; j < h; j++) for (let i = (j * row) / 2, end = i + w * 4; i < end; i += 4) {
+      rgb[o++] = fromHalf(half[i]); rgb[o++] = fromHalf(half[i + 1]); rgb[o++] = fromHalf(half[i + 2])
+    }
+    buffer.destroy()
+    return { level: mip, width, height, x, y, w, h, rgb }
   }
 
   /** The linear scene color under a point of the fitted view before any light or color setting. */

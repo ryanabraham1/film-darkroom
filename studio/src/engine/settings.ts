@@ -70,9 +70,6 @@ export function placeParams(edit: Edit, g: Geometry, o: { outW: number; outH: nu
   })
 }
 
-export const spotParams = (edit: Edit) =>
-  new Float32Array([...edit.spots.flatMap((s) => [s.x, s.y, s.sx, s.sy, s.radius, s.feather / 100, s.opacity / 100, s.mode === 'heal' ? 1 : 0]), 0])
-
 export const activeMasks = (edit: Edit) => edit.masks.filter((m) => m.visible && m.parts.length)
 
 const SCALES: Record<(typeof ADJUST)[number], number> = {

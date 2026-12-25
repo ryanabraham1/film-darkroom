@@ -2,6 +2,7 @@
 // balance, masks, still in scene light) → the film engine, or the no-film curve → finish (curves, color, vignette).
 import { BASE_K, BASE_N, BASE_TOP, LMS_OKLAB, P3_LMS, REC2020_LMS, REC2020_LUMA, REC2020_P3, invert, type Mat3 } from './color'
 import { Layout } from './layout'
+import { SPOT_STRIDE } from './heal'
 
 const f = (v: number) => (Number.isInteger(v) ? `${v}.0` : `${v}`)
 /** A row matrix as WGSL, which takes columns. */
@@ -103,32 +104,48 @@ fn cubic(uv: vec2f) -> vec3f {  // Catmull-Rom from nine bilinear reads
 }
 fn tap(uv: vec2f) -> vec3f { return textureSampleLevel(photo, smooth_, uv, P.lod).rgb; }
 fn plain(uv: vec2f) -> vec3f { if (P.cubic > 0.5) { return cubic(uv); } return tap(uv); }
+/** How far a place is from the line of a retouch, in photo heights. */
+fn away(uv: vec2f, first: u32, n: u32) -> f32 {
+  let shape = vec2f(P.aspect, 1.0);
+  var a = (vec2f(spots[first], spots[first + 1u]) - uv) * shape;
+  var least = dot(a, a);
+  for (var i = 1u; i < n; i++) {
+    let b = (vec2f(spots[first + i * 2u], spots[first + i * 2u + 1u]) - uv) * shape;
+    let along = b - a;
+    let q = a + along * clamp(-dot(a, along) / max(dot(along, along), 1e-14), 0.0, 1.0);
+    least = min(least, dot(q, q));
+    a = b;
+  }
+  return sqrt(least);
+}
 fn retouched(uv: vec2f) -> vec3f {
   var c = plain(uv);
   let shape = vec2f(P.aspect, 1.0);
   for (var i = 0u; i < u32(P.spots); i++) {
-    let s = i * 8u;
-    let at = vec2f(spots[s], spots[s + 1u]);
-    let radius = spots[s + 4u];
-    let d = length((uv - at) * shape) / radius;
+    let s = i * ${SPOT_STRIDE}u;
+    if (any(uv < vec2f(spots[s + 12u], spots[s + 13u])) || any(uv > vec2f(spots[s + 14u], spots[s + 15u]))) { continue; }
+    let radius = spots[s + 2u];
+    let d = away(uv, u32(spots[s + 6u]), u32(spots[s + 7u])) / radius;
     if (d >= 1.0) { continue; }
-    let offset = vec2f(spots[s + 2u], spots[s + 3u]) - at;
+    let offset = vec2f(spots[s], spots[s + 1u]);
     var v = plain(uv + offset);
-    if (spots[s + 7u] > 0.5) {
-      // Healing: keep the copied texture, and take its light from around the spot (a membrane between ring points).
+    if (spots[s + 5u] > 0.5) {
+      // Healing: keep the copied texture, and take its light from around the stroke (a membrane between ring points).
       var sum = vec3f(0.0);
       var weight = 0.0;
-      for (var k = 0u; k < 20u; k++) {
-        let a = f32(k) * 0.314159265;
-        let ring = at + radius * vec2f(cos(a), sin(a)) / shape;
+      let first = u32(spots[s + 8u]);
+      let lod = max(P.lod, spots[s + 11u]);
+      for (var k = 0u; k < u32(spots[s + 9u]); k++) {
+        let ring = vec2f(spots[first + k * 2u], spots[first + k * 2u + 1u]);
         let gap = (uv - ring) * shape / radius;
-        let w = 1.0 / (dot(gap, gap) + 0.01);
-        sum += w * (tap(ring) - tap(ring + offset));
+        let w = 1.0 / (dot(gap, gap) + 0.01) - spots[s + 10u];
+        if (w <= 0.0) { continue; }
+        sum += w * (textureSampleLevel(photo, smooth_, ring, lod).rgb - textureSampleLevel(photo, smooth_, ring + offset, lod).rgb);
         weight += w;
       }
-      v = max(v + sum / weight, vec3f(0.0));
+      v = max(v + sum / max(weight, 1e-6), vec3f(0.0));
     }
-    c = mix(c, v, spots[s + 6u] * (1.0 - smoothstep(1.0 - max(spots[s + 5u], 0.02), 1.0, d)));
+    c = mix(c, v, spots[s + 4u] * (1.0 - smoothstep(1.0 - max(spots[s + 3u], 0.02), 1.0, d)));
   }
   return c;
 }
