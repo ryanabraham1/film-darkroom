@@ -1,8 +1,10 @@
 // Turns a photo and its edit into pixels. Work is kept in stages, and a stage is only redone when a setting it
 // uses changes, so moving a color slider does not develop the film again.
-import type { Edit, Stroke } from '../state/edit'
+import { areaOf, bringAreas } from '../state/areas'
+import type { Edit } from '../state/edit'
 import { filmById } from '../state/films'
-import { BrushLayer } from './brush'
+import { resize } from '../video/mattes'
+import { BrushLayer, layerSize } from './brush'
 import { P3_SRGB, type Mat3 } from './color'
 import type { Decoded } from './decode.worker'
 import { FilmEngine, mediumOf, scanLight, type CameraSensor } from './film'
@@ -10,7 +12,7 @@ import { geometry, type Geometry } from './geometry'
 import { fromHalf, type Gpu } from './gpu'
 import { packSpots, type Area, type Piece } from './heal'
 import {
-  activeMasks, brushParts, curveTable, finishParams, maskParams, placeParams, sceneParams, type PhotoFacts,
+  activeMasks, curveTable, finishParams, layersOf, maskParams, placeParams, sceneParams, type MaskLayer, type PhotoFacts,
 } from './settings'
 import {
   BLUR, BLUR_SHADER, COUNT_SHADER, FINISH_SHADER, HALVE, NOISE, NOISE_SHADER, PACK_SHADER, PLACE_SHADER, SCENE_SHADER, UPLOAD,
@@ -48,8 +50,8 @@ const frame = (edit: Edit, uncropped: boolean): Edit => (uncropped ? { ...edit, 
 
 export class Renderer {
   private benches = new Map<string, Bench>()
-  private brushes: { photo: string; texture: GPUTexture; layers: BrushLayer[] } | null = null
-  private unbrushed: GPUTexture | null = null
+  private drawn: { photo: string; texture: GPUTexture; layers: (BrushLayer | string)[] } | null = null
+  private undrawn: GPUTexture | null = null
   private contents = new Map<string, number>()
   private nextContent = 1
   private engine: Promise<FilmEngine> | null = null
@@ -106,8 +108,9 @@ export class Renderer {
   private turn: Promise<unknown> = Promise.resolve()
 
   /** Drawings share textures, so they run one after another, whoever asks: the view, thumbnails or an export. */
-  private alone<T>(photo: Loaded, work: () => Promise<T>): Promise<T> {
-    const run = this.turn.then(() => {
+  private alone<T>(photo: Loaded, work: () => Promise<T>, edit?: Edit): Promise<T> {
+    const run = this.turn.then(async () => {
+      if (edit) await bringAreas(edit)
       if (photo.closed) throw new Closed()
       return work()
     })
@@ -209,7 +212,7 @@ export class Renderer {
     gpu.run(encoder, gpu.compute(SCENE_SHADER), [
       this.params(sceneParams(edit, photo, g, { ...at, show: showMask, masks: masks.length, scale: 1 / perPixel })),
       this.params(heads), this.params(parts), source.createView(), blurred.createView(), photo.tone.createView(), photo.haze.createView(),
-      this.brushLayers(photo, brushParts(edit.masks)).createView({ dimension: '2d-array' }), gpu.sampler, target.createView(),
+      this.maskLayers(photo, layersOf(edit.masks)).createView({ dimension: '2d-array' }), gpu.sampler, target.createView(),
     ], width, height)
     this.submit(encoder)
     return target
@@ -222,30 +225,37 @@ export class Renderer {
     return JSON.stringify([photo.id, crop, transform, lens, spots, detail, light, wb, white, presence, activeMasks(edit), outW, outH])
   }
 
-  /** Brush strokes painted on the CPU into one layer each. Only what a stroke has just covered is painted and sent. */
-  private brushLayers(photo: Loaded, parts: Stroke[][]): GPUTexture {
+  /** What masks are drawn or selected, one layer each. Only what a stroke has just covered is painted and sent. */
+  private maskLayers(photo: Loaded, wanted: MaskLayer[]): GPUTexture {
     const { device } = this.gpu
     const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
-    if (!parts.length) return (this.unbrushed ??= device.createTexture({ size: [1, 1, 1], format: 'r8unorm', usage }))
-    const long = 1536
-    const s = long / Math.max(photo.width, photo.height)
-    const [w, h] = [Math.max(1, Math.round(photo.width * s)), Math.max(1, Math.round(photo.height * s))]
-    const had = this.brushes?.photo === photo.id ? this.brushes : null
-    const fits = had?.texture.depthOrArrayLayers === parts.length
-    if (!fits) this.brushes?.texture.destroy()
-    const texture = fits ? had!.texture : device.createTexture({ size: [w, h, parts.length], format: 'r8unorm', usage })
-    const layers = parts.map((strokes, i) => {
-      const layer = had?.layers[i] ?? new BrushLayer(w, h)
-      const changed = layer.paint(strokes)
-      const area = fits ? changed : [0, 0, w, h]
-      if (area) {
-        const [left, top, right, bottom] = area
-        const bytes = layer.bytes.subarray(top * w + left, (bottom - 1) * w + right)
-        device.queue.writeTexture({ texture, origin: [left, top, i] }, bytes, { bytesPerRow: w }, [right - left, bottom - top])
+    if (!wanted.length) return (this.undrawn ??= device.createTexture({ size: [1, 1, 1], format: 'r8unorm', usage }))
+    const [w, h] = layerSize(photo)
+    const had = this.drawn?.photo === photo.id ? this.drawn : null
+    const fits = had?.texture.depthOrArrayLayers === wanted.length
+    if (!fits) this.drawn?.texture.destroy()
+    const texture = fits ? had!.texture : device.createTexture({ size: [w, h, wanted.length], format: 'r8unorm', usage })
+    const send = (bytes: Uint8Array<ArrayBuffer>, i: number, [left, top, right, bottom]: number[]) =>
+      device.queue.writeTexture({ texture, origin: [left, top, i] }, bytes.subarray(top * w + left, (bottom - 1) * w + right), { bytesPerRow: w }, [right - left, bottom - top])
+    const layers = wanted.map(({ strokes, area = '', far }, i) => {
+      const old = had?.layers[i]
+      if (strokes) {
+        const layer = old instanceof BrushLayer ? old : new BrushLayer(w, h)
+        const changed = layer.paint(strokes)
+        const part = fits && old === layer ? changed : [0, 0, w, h]
+        if (part) send(layer.bytes, i, part)
+        return layer
       }
-      return layer
+      const name = `${area} ${far ? 'far' : ''}`
+      if (fits && old === name) return name
+      const kept = areaOf(area)
+      let bytes = kept?.[far ? 'far' : 'mask'] ?? new Uint8Array(w * h)
+      // Pasted from a photo of another size.
+      if (kept && (kept.w !== w || kept.h !== h)) bytes = Uint8Array.from(resize(Float32Array.from(bytes), kept.w, kept.h, w, h))
+      send(bytes, i, [0, 0, w, h])
+      return name
     })
-    this.brushes = { photo: photo.id, texture, layers }
+    this.drawn = { photo: photo.id, texture, layers }
     return texture
   }
 
@@ -262,7 +272,7 @@ export class Renderer {
 
   /** The whole photo at a size, for the fitted view and thumbnails. */
   whole(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, uncropped = false): Promise<GPUTexture> {
-    return this.alone(photo, () => this.drawWhole(name, photo, edit, outW, outH, uncropped))
+    return this.alone(photo, () => this.drawWhole(name, photo, edit, outW, outH, uncropped), edit)
   }
 
   /** Whether `whole` would only have to finish the picture: everything heavier is as the edit wants it. */
@@ -311,7 +321,7 @@ export class Renderer {
 
   /** The weights of one mask over the photo as the bench `name` last drew it. */
   mask(name: string, photo: Loaded, edit: Edit, index: number, outW: number, outH: number): Promise<GPUTexture> {
-    return this.alone(photo, async () => this.scene(this.bench(name, outW, outH), photo, edit, geometry(edit, photo.width, photo.height), outW, outH, 0, 0, index))
+    return this.alone(photo, async () => this.scene(this.bench(name, outW, outH), photo, edit, geometry(edit, photo.width, photo.height), outW, outH, 0, 0, index), edit)
   }
 
   /**
@@ -320,7 +330,7 @@ export class Renderer {
    * `Closed` when `stopped` says so, and what the bench held before is still there.
    */
   part(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, region: Region, depth = 255, stopped = () => false): Promise<GPUTexture> {
-    return this.alone(photo, () => this.drawPart(name, photo, edit, outW, outH, region, depth, stopped))
+    return this.alone(photo, () => this.drawPart(name, photo, edit, outW, outH, region, depth, stopped), edit)
   }
 
   /** Whether `part` would only have to finish the picture. */

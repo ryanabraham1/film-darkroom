@@ -1,6 +1,7 @@
 // The photos in this browser and everything recorded about them, kept in step with storage.
 import { useSyncExternalStore } from 'react'
 import type { Shot } from '../engine/decode.worker'
+import { sweepAreas } from './areas'
 import * as db from './db'
 import { revive, starting, uid, type Edit } from './edit'
 
@@ -149,6 +150,7 @@ export async function openLibrary(take = false) {
       })),
       presets: presets ?? [], ready: true, elsewhere: false,
     })
+    void sweepAreas([...photos.flatMap((p) => [p.edit, ...p.history.map((s) => s.edit), ...p.snapshots.map((s) => s.edit)]), ...(presets ?? []).map((p) => p.edit)]).catch(console.error)
   } catch (error) {
     change({ ready: true })
     notify(`This browser is not letting the page keep photos: ${error instanceof Error ? error.message : error}`)

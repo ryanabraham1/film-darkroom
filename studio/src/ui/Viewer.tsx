@@ -4,6 +4,7 @@ import { covered, frameSize, fromSource, geometry, toSource, type Geometry } fro
 import { pathOf } from '../engine/heal'
 import { set, type Edit, type Spot, type Stroke } from '../state/edit'
 import { follows, healAlong, healing, withSpot } from '../state/heal'
+import { hoverAt, picking, prepare, selectAt, selectIn, useHover } from '../state/smart'
 import { photoById, thumbUrl, useLibrary } from '../state/library'
 import {
   apply, attach, clampCenter, currentEdit, draw, locate, openPhoto, outputSize, placement, preview, session, setSession, useEdit, useSession,
@@ -341,6 +342,26 @@ function paintStroke(press: React.PointerEvent, first: { x: number; y: number },
   })
 }
 
+/** Outlines what a click would select, or take away. */
+function Outline({ s, off }: { s: Space; off: boolean }) {
+  const hover = useHover()
+  if (!hover) return null
+  const d = hover.rings.map((ring) => {
+    let path = ''
+    for (let i = 0; i < ring.length; i += 2) {
+      const [x, y] = s.at(ring[i], ring[i + 1])
+      path += `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`
+    }
+    return `${path}Z`
+  }).join('')
+  return (
+    <g fillRule="evenodd" strokeLinejoin="round" pointerEvents="none">
+      <path d={d} fill={off ? '#5aa0e8' : '#e8a33d'} fillOpacity="0.2" stroke="#000" strokeOpacity="0.55" strokeWidth="3" />
+      <path d={d} fill="none" stroke={off ? '#9cc8f5' : '#ffd9a0'} strokeWidth="1.5" />
+    </g>
+  )
+}
+
 // --- The view -----------------------------------------------------------------------------------------------------
 
 export function Viewer() {
@@ -399,8 +420,42 @@ export function Viewer() {
   const [maskAt, partAt] = chosenPart(edit, s.mask, s.part)
   const part = edit.masks[maskAt]?.parts[partAt]
   const brushing = s.tool === 'masks' && part?.kind === 'brush'
+  const selecting = s.tool === 'masks' && part?.kind === 'smart'
+  const [frame, setFrame] = useState<{ from: [number, number]; to: [number, number] } | null>(null)
   const hand = space_ || (s.zoom !== 'fit' && s.tool === 'adjust')
 
+  // The models look at the photo as soon as something may be selected, and again at what is in view when zoomed in.
+  useEffect(() => {
+    if (!selecting || !s.loaded) return
+    const wait = setTimeout(() => void prepare(), 250)
+    return () => clearTimeout(wait)
+  }, [selecting, s.loaded, s.zoom, s.center, s.compare])
+  useEffect(() => () => hoverAt(null), [selecting, s.loaded])
+  const point = (e: React.PointerEvent) => {
+    const at = selecting && !s.picking && !hand && !e.buttons ? locate(e.clientX, e.clientY) : null
+    hoverAt(at?.inside ? [at.x, at.y] : null, picking.whole !== e.shiftKey)
+  }
+  /** A click takes what lies there, and a drag what is inside the box. */
+  const pickOut = (press: React.PointerEvent, from: { x: number; y: number; inside: boolean }) => {
+    const whole = picking.whole !== press.shiftKey
+    const box = canvasBox()
+    const start: [number, number] = [press.clientX - box.left, press.clientY - box.top]
+    let to = from
+    follow(press, {
+      move: (e) => {
+        to = locate(e.clientX, e.clientY) ?? to
+        hoverAt(null)
+        setFrame({ from: start, to: [e.clientX - box.left, e.clientY - box.top] })
+      },
+      end: (e, moved) => {
+        setFrame(null)
+        const off = press.altKey || e.altKey
+        if (!moved) return void (from.inside && selectAt([from.x, from.y], whole, off))
+        const sides = [Math.min(from.x, to.x), Math.min(from.y, to.y), Math.max(from.x, to.x), Math.max(from.y, to.y)].map((v) => Math.min(1, Math.max(0, v)))
+        if (sides[2] - sides[0] > 0.004 && sides[3] - sides[1] > 0.004) void selectIn(sides as [number, number, number, number], off)
+      },
+    })
+  }
   const [mend, setMend] = useState<{ points: number[]; radius: number } | null>(null)
   const healStroke = (press: React.PointerEvent, from: { x: number; y: number }) => {
     const how = { ...healing }
@@ -422,6 +477,7 @@ export function Viewer() {
     })
   }
   useEffect(() => setMend(null), [s.photoId])
+  const canvasBox = () => box.current!.getBoundingClientRect()
 
   const down = (e: React.PointerEvent) => {
     if (e.button > 1 || !e.isPrimary || !p || !s.loaded) return
@@ -439,6 +495,7 @@ export function Viewer() {
         if (at.inside) healStroke(e, at)
         return
       }
+      if (selecting) return pickOut(e, at)
       if (brushing) return paintStroke(e, at, brush.erase !== e.altKey, view!.heights)
       if (s.tool === 'masks' && part && (part.kind === 'linear' || part.kind === 'radial')) return place(e, at, part.kind)
     }
@@ -483,11 +540,17 @@ export function Viewer() {
 
   return (
     <div className="stage" ref={box} style={{ cursor }} onPointerDown={down}
-      onPointerMove={(e) => { const r = box.current!.getBoundingClientRect(); setPointer({ x: e.clientX - r.left, y: e.clientY - r.top, alt: e.altKey }) }}
-      onPointerLeave={() => setPointer(null)}>
+      onPointerMove={(e) => { const r = box.current!.getBoundingClientRect(); setPointer({ x: e.clientX - r.left, y: e.clientY - r.top, alt: e.altKey }); if (selecting) point(e) }}
+      onPointerLeave={() => { setPointer(null); if (selecting) hoverAt(null) }}>
       <canvas ref={canvas} role="img" aria-label={photoById(s.photoId)?.name ?? 'Photo'} style={{ visibility: s.loaded ? 'visible' : 'hidden' }} />
       {p && s.tool === 'crop' && <CropFrame p={p} edit={edit} />}
       {view && s.tool === 'masks' && !s.picking && <svg className="over" pointerEvents="none"><g pointerEvents="auto"><MaskShapes s={view} edit={edit} /></g></svg>}
+      {view && selecting && !s.picking && <svg className="over" pointerEvents="none">
+        <Outline s={view} off={pointer?.alt ?? false} />
+        {frame && <rect x={Math.min(frame.from[0], frame.to[0])} y={Math.min(frame.from[1], frame.to[1])} width={Math.abs(frame.to[0] - frame.from[0])} height={Math.abs(frame.to[1] - frame.from[1])}
+          fill={pointer?.alt ? '#5aa0e8' : '#e8a33d'} fillOpacity="0.12" stroke="#fff" strokeWidth="1.25" strokeDasharray="5 4" />}
+      </svg>}
+      {selecting && s.selecting && <span className="badge" role="status" style={{ left: '50%', transform: 'translateX(-50%)' }}>{s.selecting}</span>}
       {view && s.tool === 'heal' && <svg className="over" pointerEvents="none">
         {[...s.mending, ...(mend ? [mend] : [])].map((m, i) => <Painted key={i} s={view} {...m} />)}
         <g pointerEvents={mend ? 'none' : 'auto'}><Spots s={view} edit={edit} /></g>

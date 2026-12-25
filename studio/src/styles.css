@@ -134,7 +134,7 @@ select option { background: #303030; color: #f2f2f2; }
 .rail button { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 6px; }
 .rail button:hover:not(:disabled) { color: var(--strong); }
 .rail [aria-pressed='true'] { background: #363636; color: var(--strong); }
-.new { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+.new { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
 .new button { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 9px 0 7px; border-radius: 6px; background: var(--field); font-size: 10px; }
 .new button:hover { background: #383838; color: var(--strong); }
 .curve { position: relative; width: 100%; aspect-ratio: 1; background: var(--canvas); border-radius: 4px; touch-action: none; }

@@ -36,6 +36,8 @@ interface SessionState {
   mending: { points: number[]; radius: number }[]
   /** A color or white picker waiting for a click on the photo. */
   picking: null | { hint: string; pick: (u: number, v: number) => void }
+  /** What the selecting models are busy with. */
+  selecting: string | null
   histogram: Uint32Array | null
   exporting: boolean
   copied: { edit: Edit; groups: string[] } | null
@@ -45,7 +47,7 @@ interface SessionState {
 
 let state: SessionState = {
   view: 'library', photoId: null, status: null, error: null, loaded: null, tool: 'adjust', compare: 'off', zoom: 'fit',
-  center: [0.5, 0.5], clipping: false, mask: null, part: null, overlay: true, spot: null, mending: [], picking: null, histogram: null,
+  center: [0.5, 0.5], clipping: false, mask: null, part: null, overlay: true, spot: null, mending: [], picking: null, selecting: null, histogram: null,
   exporting: false, copied: null, sheet: 0,
 }
 const listeners = new Set<() => void>()

@@ -5,6 +5,12 @@ import type { Stroke } from '../state/edit'
 /** Left, top, right and bottom, the last two not included. */
 export type Rect = [number, number, number, number]
 
+/** How large the pictures are that masks of a photo are kept in. */
+export function layerSize(photo: { width: number; height: number }): [number, number] {
+  const s = 1536 / Math.max(photo.width, photo.height)
+  return [Math.max(1, Math.round(photo.width * s)), Math.max(1, Math.round(photo.height * s))]
+}
+
 const same = (a: Stroke, b: Stroke, points: number) =>
   a.size === b.size && a.feather === b.feather && a.flow === b.flow && a.erase === b.erase
   && b.points.length >= points && a.points.every((v, i) => i >= points || v === b.points[i])

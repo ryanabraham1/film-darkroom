@@ -1,5 +1,5 @@
 // From an edit to the numbers the shaders take.
-import type { Edit, Mask, Point, Stroke, Wheel } from '../state/edit'
+import type { Edit, Mask, MaskPart, Point, Stroke, Wheel } from '../state/edit'
 import { filmById } from '../state/films'
 import {
   describeLight, lightXYZ, rebalance, apply, REC2020_XYZ, P3_LMS, LMS_OKLAB, srgbDecode, invert,
@@ -70,30 +70,32 @@ export function placeParams(edit: Edit, g: Geometry, o: { outW: number; outH: nu
   })
 }
 
-export const activeMasks = (edit: Edit) => edit.masks.filter((m) => m.visible && m.parts.length)
+/** The masks that change anything. One that does not yet, while it is being drawn, need not have the photo made again. */
+export const activeMasks = (edit: Edit) => edit.masks.filter((m) => m.visible && m.parts.length && m.amount && ADJUST.some((k) => m.adjust[k]))
 
 const SCALES: Record<(typeof ADJUST)[number], number> = {
   exposure: 1, contrast: 0.01, highlights: 0.01, shadows: 0.01, whites: 0.01, blacks: 0.01, temp: 0.01, tint: 0.01,
   saturation: 0.01, texture: 0.01, clarity: 0.01, dehaze: 0.01, sharpness: 0.01, noise: 0.01,
 }
 
-/** The masks and their parts as flat numbers. Brush parts are numbered in the order `brushParts` lists those of `all`. */
+/** The masks and their parts as flat numbers. Those that are pictures are numbered as `layersOf` lists them for `all`. */
 export function maskParams(masks: Mask[], all = masks) {
   const heads: number[] = []
   const parts: number[] = []
-  const brushes = brushParts(all)
+  const layers = layersOf(all)
   let count = 0
   for (const mask of masks) {
     heads.push(mask.invert ? 1 : 0, count, mask.parts.length, mask.amount / 100, ...ADJUST.map((k) => mask.adjust[k] * SCALES[k]))
     for (const p of mask.parts) {
-      const kind = ['brush', 'linear', 'radial', 'tone', 'color'].indexOf(p.kind)
+      const kind = ['brush', 'linear', 'radial', 'tone', 'color', 'smart'].indexOf(p.kind)
       const row = new Array<number>(PART_STRIDE).fill(0)
       row[0] = kind
       row[1] = ['add', 'subtract', 'intersect'].indexOf(p.op)
       row[2] = p.invert ? 1 : 0
       row[3] = p.feather / 100
       p.shape.forEach((v, i) => (row[4 + i] = i === 4 ? (v * Math.PI) / 180 : v))
-      if (p.kind === 'brush') row[9] = brushes.indexOf(p.strokes)
+      row[9] = Math.max(0, layers.findIndex((l) => l.part === p))
+      if (p.kind === 'smart') row[4] = (p.edge ?? 0) / 100
       p.tones.forEach((v, i) => (row[10 + i] = v))
       row[14] = 0.02 + (p.reach / 100) * 0.22
       row[15] = p.colors.length
@@ -108,7 +110,10 @@ export function maskParams(masks: Mask[], all = masks) {
   }
 }
 
-export const brushParts = (masks: Mask[]): Stroke[][] => masks.flatMap((m) => m.parts.filter((p) => p.kind === 'brush').map((p) => p.strokes))
+/** A picture that a shape of a mask is read from: brush strokes, or what was selected, then how far each place is from its edge. */
+export interface MaskLayer { part: MaskPart; strokes?: Stroke[]; area?: string; far?: boolean }
+export const layersOf = (masks: Mask[]): MaskLayer[] => masks.flatMap((m) => m.parts.flatMap((part): MaskLayer[] =>
+  part.kind === 'brush' ? [{ part, strokes: part.strokes }] : part.kind === 'smart' ? [{ part, area: part.area ?? '' }, { part, area: part.area ?? '', far: true }] : []))
 
 export function sceneParams(edit: Edit, photo: PhotoFacts, g: Geometry, o: { outW: number; outH: number; x: number; y: number; show: number; masks: number; scale: number }) {
   const { light, presence, detail, lens } = edit

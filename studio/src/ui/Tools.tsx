@@ -5,6 +5,7 @@ import { whiteMatrix } from '../engine/settings'
 import { newMaskAdjust, newPart, set, uid, type Mask, type MaskAdjust, type MaskKind, type MaskOp, type MaskPart } from '../state/edit'
 import { another, follows, healing } from '../state/heal'
 import { photoById } from '../state/library'
+import { NAMED, picking, selectNamed } from '../state/smart'
 import { apply, change, currentEdit, dropHeld, preview, resetPaths, sceneColor, session, setSession, useEdit, useSession } from '../state/session'
 import { Chips, EditSlider, Icon, Pick, Slider } from './bits'
 
@@ -157,13 +158,14 @@ export function removeSpot() {
 export const brush = { size: 0.06, feather: 60, flow: 100, erase: false }
 
 const KINDS: { kind: MaskKind; name: string; label: string; icon: React.ReactNode }[] = [
+  { kind: 'smart', name: 'Select', label: 'New selection mask', icon: <><path d="M3 6V3h3M10 3h3v3M3 10v3h3" strokeDasharray="none" /><path d="m8 7 6 2.500-2.700 1L10.200 13z" fill="currentColor" /></> },
   { kind: 'brush', name: 'Brush', label: 'New brush mask', icon: <path d="M13 2 6 9M6 9c-2 0-3 1-3 3 0 1-1 1.500-1 1.500C5 15 8 14 8 11z" /> },
   { kind: 'linear', name: 'Linear', label: 'New linear gradient mask', icon: <><path d="M2 3h12M2 8h12" /><path d="M2 13h12" strokeDasharray="2 2" /></> },
   { kind: 'radial', name: 'Radial', label: 'New radial gradient mask', icon: <ellipse cx="8" cy="8" rx="6.500" ry="4.500" /> },
   { kind: 'tone', name: 'Tones', label: 'New tone range mask', icon: <><circle cx="8" cy="8" r="6" /><path d="M8 2v12a6 6 0 0 0 0-12z" fill="currentColor" /></> },
   { kind: 'color', name: 'Color', label: 'New color range mask', icon: <path d="M8 2s5 5 5 8a5 5 0 0 1-10 0c0-3 5-8 5-8z" /> },
 ]
-const NAMES: Record<MaskKind, string> = { brush: 'Brush', linear: 'Linear gradient', radial: 'Radial gradient', tone: 'Tone range', color: 'Color range' }
+const NAMES: Record<MaskKind, string> = { brush: 'Brush', linear: 'Linear gradient', radial: 'Radial gradient', tone: 'Tone range', color: 'Color range', smart: 'Selection' }
 
 /** Where a part of this kind starts before anyone has placed it. */
 function fresh(kind: MaskKind, op: MaskOp): MaskPart {
@@ -214,6 +216,25 @@ const KEYS: [keyof MaskAdjust, string, number, number, string?][] = [
 ]
 const OPS: Record<MaskOp, string> = { add: 'Plus', subtract: 'Minus', intersect: 'Within' }
 
+function SmartSettings({ at, part }: { at: string; part: MaskPart }) {
+  const selecting = useSession((s) => s.selecting)
+  return (
+    <>
+      <Chips label="A click takes" value={picking.whole ? 'whole' : 'part'} options={[['part', 'Part'], ['whole', 'Whole thing']]} onPick={(v) => { picking.whole = v === 'whole'; setSession({ part: part.id }) }} />
+      <p className="quiet small">Point at anything and click, or drag a box around it. Click more to add, hold Alt to take away. Hold Shift to switch between part and whole. Zoom in for small things.</p>
+      <div className="chips" role="group" aria-label="Find by name">
+        {NAMED.map((n) => <button key={n.id} className="chip" title={n.note} disabled={!!selecting} onClick={() => void selectNamed(n.id)}>{n.name}</button>)}
+      </div>
+      {selecting && <p className="small" role="status">{selecting}</p>}
+      {part.area && <>
+        <EditSlider path={`${at}.edge`} label="Edge" name="Move edge" min={-100} max={100} start={0} />
+        <EditSlider path={`${at}.feather`} label="Feather" name="Mask feather" min={0} max={100} start={0} />
+        <button className="soft" onClick={() => change('Clear selection', `${at}.area`, '')}>Clear selection</button>
+      </>}
+    </>
+  )
+}
+
 function PartSettings({ m, p, part, mask }: { m: number; p: number; part: MaskPart; mask: Mask }) {
   const at = `masks.${m}.parts.${p}`
   const refresh = () => setSession({ part: part.id })
@@ -227,6 +248,7 @@ function PartSettings({ m, p, part, mask }: { m: number; p: number; part: MaskPa
         <p className="quiet small">Hold Alt to erase. Use [ and ] to change the size.</p>
       </>
     )
+  if (part.kind === 'smart') return <SmartSettings at={at} part={part} />
   if (part.kind === 'radial') return <EditSlider path={`${at}.feather`} label="Feather" name="Mask feather" min={0} max={100} start={50} />
   if (part.kind === 'tone') {
     const tones = part.tones
@@ -277,7 +299,7 @@ export function MasksPanel() {
         <div className="new">
           {KINDS.map((k) => <button key={k.kind} aria-label={k.label} disabled={masks.length >= 16} onClick={() => addMask(k.kind)}><Icon size={16}>{k.icon}</Icon>{k.name}</button>)}
         </div>
-        {!masks.length && <p className="quiet">Choose a shape above, then set what it changes. Masks act on the scene, before the film.</p>}
+        {!masks.length && <p className="quiet">Choose Select to pick out anything in the photo, or a shape, then set what it changes. Masks act on the scene, before the film.</p>}
         {masks.length > 0 && <div>
           {masks.map((x, i) => (
             <div key={x.id} className="row item" aria-current={x.id === chosen || undefined}>

@@ -51,7 +51,7 @@ export interface PointColor {
 export interface Wheel { hue: number; saturation: number; luminance: number }
 
 export type MaskOp = 'add' | 'subtract' | 'intersect'
-export type MaskKind = 'brush' | 'linear' | 'radial' | 'tone' | 'color'
+export type MaskKind = 'brush' | 'linear' | 'radial' | 'tone' | 'color' | 'smart'
 
 export interface Stroke { size: number; feather: number; flow: number; erase: boolean; points: number[] }
 
@@ -70,6 +70,9 @@ export interface MaskPart {
   colors: [number, number, number][]
   reach: number
   strokes: Stroke[]
+  /** smart: what was selected, by the name it is kept under, or nothing yet; and how far its edge is moved out. */
+  area?: string
+  edge?: number
 }
 
 export interface MaskAdjust {
@@ -246,7 +249,7 @@ export const uid = () => crypto.randomUUID().slice(0, 8)
 
 export function newPart(kind: MaskKind, op: MaskOp = 'add'): MaskPart {
   return {
-    id: uid(), kind, op, invert: false, feather: 50, tones: [0, 0, 1, 1], colors: [], reach: 25, strokes: [],
+    id: uid(), kind, op, invert: false, feather: kind === 'smart' ? 0 : 50, area: '', edge: 0, tones: [0, 0, 1, 1], colors: [], reach: 25, strokes: [],
     shape: kind === 'linear' ? [0.5, 0.2, 0.5, 0.5] : kind === 'radial' ? [0.5, 0.5, 0.3, 0.3, 0] : [],
   }
 }

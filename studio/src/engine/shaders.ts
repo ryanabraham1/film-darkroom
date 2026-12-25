@@ -2,6 +2,7 @@
 // balance, masks, still in scene light) → the film engine, or the no-film curve → finish (curves, color, vignette).
 import { BASE_K, BASE_N, BASE_TOP, LMS_OKLAB, P3_LMS, REC2020_LMS, REC2020_LUMA, REC2020_P3, invert, type Mat3 } from './color'
 import { Layout } from './layout'
+import { REACH } from './smart'
 import { SPOT_STRIDE } from './heal'
 
 const f = (v: number) => (Number.isInteger(v) ? `${v}.0` : `${v}`)
@@ -266,6 +267,14 @@ fn part(i: u32, uv: vec2f, value: f32, lab: vec3f) -> f32 {
   } else if (kind == 3u) {
     let t = vec4f(parts[s + 10u], parts[s + 11u], parts[s + 12u], parts[s + 13u]);
     w = select(ramp(t.x, t.y, value), 1.0, t.y <= 0.0) * select(1.0 - ramp(t.z, t.w, value), 1.0, t.z >= 1.0);
+  } else if (kind == 5u) {
+    // As it was selected, or with its edge moved or softened, going by how far each place is from it.
+    let layer = u32(parts[s + 9u]);
+    let far = (textureSampleLevel(brushes, smooth_, uv, layer + 1u, 0.0).r * 255.0 - 128.0) * ${(REACH / 127).toFixed(5)};
+    let soft = parts[s + 3u] * 40.0;
+    let grow = parts[s + 4u] * 24.0;
+    let moved = smoothstep(-soft - 0.75, soft + 0.75, far + grow);
+    w = mix(textureSampleLevel(brushes, smooth_, uv, layer, 0.0).r, moved, min(1.0, (soft + abs(grow)) * 0.5));
   } else {
     var d = 9.0;
     for (var k = 0u; k < u32(parts[s + 15u]); k++) {

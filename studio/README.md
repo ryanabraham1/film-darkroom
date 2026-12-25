@@ -53,6 +53,14 @@ While a control is held, the view is drawn as finely as keeps up with the hand, 
 Curves for films added here were fitted to the same sheets, so for those the first three rows show a good fit, not a
 prediction. The last row is two simulations differing, and does not say which is nearer to film.
 
+### Selecting
+
+**Masks → Select** outlines what is under the pointer, and a click selects it: a neck, a shirt, a car, a leaf. A box
+dragged around something works too, and people, faces, necks, hair, skin and clothes can be had by name. More clicks
+add, Alt takes away, and Shift switches between a part and the whole thing. A click is looked at again from closer by,
+and its edge drawn onto the edges in the photo. The selection is then stored as a picture of up to 1536 pixels, so it
+costs no more than any other mask while the photo is edited.
+
 ### Healing
 
 **Heal** covers what is clicked or painted over, in one stroke for a wire or a scratch. Where to copy from is found by
@@ -61,7 +69,7 @@ and is not healed itself. Edges running through are matched to the pixel. **/** 
 dot can be dragged to choose one by hand. A retouch that is moved or resized looks again, unless its place was chosen
 by hand. Healing takes texture from there and light from around the stroke; **Clone** copies as it is.
 
-Not included for photos: AI tools, automatic perspective, lens profiles by model, panorama and HDR merging, soft proofing.
+Not included for photos: automatic perspective, lens profiles by model, panorama and HDR merging, soft proofing.
 
 ## Video
 
@@ -85,12 +93,14 @@ the picture up in it, which plays in real time. *Whole film* runs each frame thr
 halation. Films and grades are saved as `.cube` LUTs for any of the encodings above, and `.cube` LUTs from elsewhere are
 given the encoding they were made for.
 
-**AI tools** run on this computer. Cutting out people uses [MODNet](https://huggingface.co/Xenova/modnet) (Apache-2.0), a
-clicked object [EdgeTAM](https://huggingface.co/clickup/edgetam-video-onnx) with its memory (Apache-2.0), and the finest edges
-[BiRefNet](https://huggingface.co/onnx-community/BiRefNet_lite-ONNX) (MIT). These three are downloaded from Hugging Face
-the first time they are used; pictures are never sent. Denoising uses
-[NAFNet](https://github.com/megvii-research/NAFNet) (MIT), served with the app, and voices
-[RNNoise](https://github.com/xiph/rnnoise).
+**AI tools**, those for photos included, run on this computer. Cutting out people uses
+[MODNet](https://huggingface.co/Xenova/modnet) (Apache-2.0), a clicked object
+[EdgeTAM](https://huggingface.co/clickup/edgetam-video-onnx) with its memory (Apache-2.0), and whatever stands out
+[RMBG-1.4](https://huggingface.co/briaai/RMBG-1.4) by BRIA AI, which is free for non-commercial use only. Parts of
+people in photos are found by [MediaPipe](https://huggingface.co/senty-au/selfie_multiclass_256x256-ONNX)
+(Apache-2.0). These four are downloaded from Hugging Face the first time they are used, which for selecting in photos
+is 58 MB; pictures are never sent. Denoising uses [NAFNet](https://github.com/megvii-research/NAFNet) (MIT), served
+with the app, and voices [RNNoise](https://github.com/xiph/rnnoise).
 
 **Limits.** Which files open and which formats can be written depends on the browser's own codecs: ProRes and camera RAW
 video do not open, and H.265 only where the computer decodes it. Export is eight-bit and standard range. Chrome on Linux
