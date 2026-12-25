@@ -78,6 +78,8 @@ async function load(id: number, models: Record<string, { half: Files; full: File
     const options: ort.InferenceSession.SessionOptions = {
       // In its own preferred layout this runtime gets some of these models wrong on some GPUs: masks with holes in them.
       executionProviders: adapter && !files.cpu ? [{ name: 'webgpu', preferredLayout: 'NCHW' }, 'wasm'] : ['wasm'], graphOptimizationLevel: 'all',
+      // Working out large tables ahead of time takes over 1 GB for the model of clicks, and nothing reads most of them.
+      extra: { optimization: { constant_folding_max_output_size_in_bytes: '4194304' } },
       // The finest features are large and only the next network reads them: they never need to leave the GPU.
       ...(adapter && key === 'see' ? { preferredOutputLocation: { feats0: 'gpu-buffer', feats1: 'gpu-buffer' } as const } : {}),
       ...(data ? { externalData: [{ path: files.name!, data }] } : {}),
