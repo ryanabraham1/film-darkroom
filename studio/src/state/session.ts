@@ -9,8 +9,9 @@ import { Closed, Renderer, type Loaded } from '../engine/renderer'
 import { VIEW, VIEW_SHADER } from '../engine/shaders'
 import { openFile } from './db'
 import { neutral, set as setPath, starting, type Edit } from './edit'
-import { loadFilms } from './films'
+import { filmById, loadFilms } from './films'
 import { commit, library, notify, photoById, update } from './library'
+import { tableOf } from './tables'
 
 export type Tool = 'adjust' | 'crop' | 'heal' | 'masks'
 export type Compare = 'off' | 'before' | 'split'
@@ -54,7 +55,10 @@ const listeners = new Set<() => void>()
 export function setSession(patch: Partial<SessionState>) {
   // A control that goes away while it is held never says it is done: keep what it had reached.
   if (('view' in patch && patch.view !== state.view) || ('tool' in patch && patch.tool !== state.tool)) keepHeld()
-  if (patch.view && patch.view !== 'develop' && state.view === 'develop') queueThumb(0)
+  if (patch.view && patch.view !== 'develop' && state.view === 'develop') {
+    queueThumb(0)
+    letGo((id) => id !== state.photoId)
+  }
   state = { ...state, ...patch }
   listeners.forEach((listener) => listener())
   if (['tool', 'compare', 'zoom', 'center', 'clipping', 'mask', 'overlay', 'loaded'].some((k) => k in patch)) draw()
@@ -100,7 +104,9 @@ export async function sensorFor(make: string, model: string): Promise<{ curve: n
 
 function decode(id: string, bytes: ArrayBuffer, raw: boolean, type: string, onStatus: (s: string) => void): { done: Promise<Decoded>; stop: () => void } {
   const worker = new Worker(new URL('../engine/decode.worker.ts', import.meta.url), { type: 'module' })
+  let stop = () => {}
   const done = new Promise<Decoded>((resolve, reject) => {
+    stop = () => reject(new Closed())
     worker.onmessage = ({ data }) => {
       if (data.status) onStatus(data.status)
       else if (data.error) reject(new Error(data.error))
@@ -109,8 +115,14 @@ function decode(id: string, bytes: ArrayBuffer, raw: boolean, type: string, onSt
     worker.onerror = (event) => reject(new Error(event.message || 'The decoder stopped.'))
     worker.postMessage({ task: 'decode', id, bytes, raw, type, base: document.baseURI }, [bytes])
   }).finally(() => worker.terminate())
-  return { done, stop: () => worker.terminate() }
+  return { done, stop: () => stop() }
 }
+
+/**
+ * A light's temperature to the nearest five mireds, which is finer than anyone sees or a camera's guess is sure of.
+ * Photos taken in the same light then share what the engine works out for it.
+ */
+const evenly = (kelvin: number) => 1e6 / (Math.round(1e6 / kelvin / 5) * 5)
 
 /** Decodes a photo onto the GPU. The caller unloads it. */
 export async function load(id: string, onStatus: (s: string) => void = () => {}, wanted = () => true, onDecode: (stop: () => void) => void = () => {}): Promise<Loaded> {
@@ -125,36 +137,128 @@ export async function load(id: string, onStatus: (s: string) => void = () => {},
   let sensor: CameraSensor | null = null
   if (decoded.camera && photo.shot) {
     const found = await sensorFor(photo.shot.make, photo.shot.model)
-    if (found) sensor = { curve: new Float32Array(found.curve), matrix: new Float32Array(decoded.camera.matrix), kelvin: decoded.camera.kelvin }
+    if (found) sensor = { curve: new Float32Array(found.curve), matrix: new Float32Array(decoded.camera.matrix), kelvin: evenly(decoded.camera.kelvin) }
   }
   if (!wanted()) throw new Closed()
   return r.load(id, decoded, sensor)
 }
 
+// --- Photos kept open ---------------------------------------------------------------------------------------------
+// Decoding a RAW file takes seconds. The photo just left stays on the GPU, and those likely to be next are decoded
+// before they are asked for, as far as there is room.
+
+interface Held { photo: Promise<Loaded>; loaded: Loaded | null; status: string; stop: () => void }
+const held = new Map<string, Held>()
+/** Bytes of graphics memory that open photos may take together. */
+const ROOM = ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) >= 8 ? 1.1e9 : 4e8
+/** What a photo takes with its smaller copies. One not opened yet is taken to have 24 megapixels. */
+const weight = (id: string) => {
+  const photo = photoById(id)
+  return ((photo?.width ? photo.width * photo.height : 24e6) * 8 * 4) / 3
+}
+
+function hold(id: string): Held {
+  const had = held.get(id)
+  if (had) return had
+  let wanted = true
+  const entry: Held = { photo: null!, loaded: null, status: 'Opening', stop: () => (wanted = false) }
+  entry.photo = load(id, (status) => {
+    entry.status = status
+    if (state.photoId === id && !state.loaded) setSession({ status })
+  }, () => wanted, (stop) => (entry.stop = () => ((wanted = false), stop()))).then(async (loaded) => {
+    if (!wanted) {
+      void (await renderer()).unload(loaded)
+      throw new Closed()
+    }
+    return (entry.loaded = loaded)
+  })
+  entry.photo.catch(() => held.get(id) === entry && held.delete(id))
+  held.set(id, entry)
+  return entry
+}
+
+/** Closes the photos `which` picks, or stops opening them. */
+function letGo(which: (id: string) => boolean) {
+  for (const [id, entry] of held) {
+    if (!which(id)) continue
+    held.delete(id)
+    entry.stop()
+    const { loaded } = entry
+    if (loaded) void renderer().then((r) => r.unload(loaded))
+  }
+}
+
+/** Which way the photos are being gone through. */
+let heading = 1
+/** The open photo and those likely to be next, the likeliest first, as far as there is room. */
+function nearby(): string[] {
+  const { photos } = library()
+  const at = photos.findIndex((p) => p.id === state.photoId)
+  if (at < 0) return []
+  let room = ROOM
+  const near: string[] = []
+  for (const step of [0, heading, -heading, 2 * heading]) {
+    const id = photos[at + step]?.id
+    if (!id) continue
+    room -= weight(id)
+    if (step && room < 0) break
+    near.push(id)
+  }
+  return near
+}
+
+let looking = false
+/** Photos that would not open: they are tried again only when they are asked for. */
+const unopened = new Set<string>()
+/** Opens the photos nearby, one at a time: each takes hundreds of megabytes while it is decoded. */
+async function lookAhead() {
+  if (looking) return
+  looking = true
+  try {
+    while (state.view === 'develop' && state.loaded) {
+      const near = nearby()
+      letGo((id) => !near.includes(id) && !owing.has(id))
+      const id = near.find((x) => !held.get(x)?.loaded && !unopened.has(x))
+      if (!id) return
+      await hold(id).photo.catch((error) => error instanceof Closed || unopened.add(id))
+    }
+  } finally {
+    looking = false
+  }
+}
+
 let opening = 0
-/** Ends the decoding of a photo that is no longer wanted: holding an arrow key would otherwise start dozens. */
-let stopDecoding: (() => void) | null = null
 export async function openPhoto(id: string) {
   if (state.photoId === id && (state.loaded || state.status)) return setSession({ view: 'develop' })
   const turn = ++opening
   keepHeld()
   clearTimeout(thumbTimer)
-  stopDecoding?.()
-  stopDecoding = null
   const old = state.loaded
+  const at = (x: string | null) => library().photos.findIndex((p) => p.id === x)
+  if (state.photoId && at(id) !== at(state.photoId)) heading = at(id) > at(state.photoId) ? 1 : -1
+  const ready = held.get(id)?.loaded ?? null
   setSession({
-    view: 'develop', photoId: id, loaded: null, status: 'Opening', error: null, histogram: null, mask: null, part: null, spot: null, mending: [],
+    view: 'develop', photoId: id, loaded: ready, status: ready ? null : held.get(id)?.status ?? 'Opening', error: null, histogram: null, mask: null, part: null, spot: null, mending: [],
     picking: null, compare: 'off', zoom: 'fit', center: [0.5, 0.5], tool: state.tool === 'crop' ? 'adjust' : state.tool,
   })
-  // The last photo's thumbnail may still be owed. It is drawn from what is loaded, then that is let go.
-  if (old) void makeThumb(old, true).catch(() => {}).then(async () => (await renderer()).unload(old))
-  await new Promise((resolve) => setTimeout(resolve, 60))
+  if (old) void owed(old)
+  const blank = !photoById(id)?.thumb
+  if (ready) return blank ? queueThumb(0) : undefined
+  stopFilling()
+  // Holding an arrow key would otherwise start dozens: what is being decoded goes on only if it is near this photo.
+  const near = nearby()
+  letGo((x) => !near.includes(x) && !held.get(x)?.loaded)
+  unopened.delete(id)
+  if (!held.has(id)) await new Promise((resolve) => setTimeout(resolve, 60))
   if (turn !== opening) return
   try {
-    const loaded = await load(id, (status) => turn === opening && setSession({ status }), () => turn === opening, (stop) => (stopDecoding = stop))
-    if (turn !== opening) return (await renderer()).unload(loaded)
-    update(id, { width: loaded.width, height: loaded.height })
-    setSession({ loaded, status: null, sheet: state.sheet + 1 })
+    const loaded = await hold(id).photo
+    if (turn !== opening) return
+    const { width, height } = loaded
+    if (photoById(id)?.width !== width || photoById(id)?.height !== height) update(id, { width, height })
+    // Until it is drawn, its thumbnail stays.
+    setSession({ loaded, status: 'Drawing the photo' })
+    if (blank) queueThumb(0)
   } catch (error) {
     if (turn !== opening || error instanceof Closed) return
     setSession({ status: null, error: error instanceof Error ? error.message : String(error) })
@@ -262,6 +366,8 @@ let unsettled = false
 const paces = [new Pace(0), new Pace(2)]
 /** The view was last drawn smaller than it is shown, to keep up with the hand. */
 let rough = false
+/** The view was last drawn without the parts of a film that take long to make the first time. */
+let plain = false
 
 export function attach(next: HTMLCanvasElement | null) {
   canvas = next
@@ -291,7 +397,7 @@ async function paintAll() {
   } catch (error) {
     if (error instanceof Closed) return
     console.error(error)
-    setSession({ error: error instanceof Error ? error.message : String(error) })
+    setSession({ status: null, error: error instanceof Error ? error.message : String(error) })
   } finally {
     painting = false
   }
@@ -313,8 +419,8 @@ export function beforeEdit(edit: Edit): Edit {
 
 const detailKey = (edit: Edit, id: string) => `${id}${JSON.stringify(edit)}`
 
-/** Draws the view. While a control is held it may be drawn smaller, unless `fully`. */
-async function paintOnce(fully = false) {
+/** Draws the view. While a control is held it may be drawn smaller, unless `fully`; `patient` waits for all of the film. */
+async function paintOnce(fully = false, patient = false) {
   const { loaded } = state
   if (!canvas || !loaded || state.view !== 'develop' || canvas.clientWidth < 80) return
   const r = await renderer()
@@ -325,6 +431,7 @@ async function paintOnce(fully = false) {
   const [w, h] = fitted(edit, loaded)
   let pace: Pace | undefined
   rough = false
+  plain = !patient && !r.quick(loaded, edit)
   const layers: Layer[] = []
   const full: Layer['clip'] = [0, 0, canvas.clientWidth, canvas.clientHeight]
   const add = (texture: GPUTexture, half: 0 | 1 | 2, extra: Partial<Layer> = {}) => {
@@ -349,12 +456,12 @@ async function paintOnce(fully = false) {
   }
   if (state.compare !== 'before' || cropping) {
     // Settings that only finish the picture are quick at any size. The rest have the scene or the film made again.
-    if (!fully && live && !r.developed('fit', loaded, edit, w, h, cropping)) pace = paces[edit.film.id ? 1 : 0]
+    if (!fully && live && !r.developed('fit', loaded, edit, w, h, cropping, plain)) pace = paces[edit.film.id ? 1 : 0]
     // Below 800 pixels little time is left to save, and the picture gets too soft to judge.
     const scale = pace ? Math.max(pace.scale, Math.min(1, 800 / Math.max(w, h))) : 1
     rough = scale < 1
     const [name, dw, dh] = rough ? ['draft', Math.max(16, Math.round(w * scale)), Math.max(16, Math.round(h * scale))] as const : ['fit', w, h] as const
-    const out = await r.whole(name, loaded, edit, dw, dh, cropping)
+    const out = await r.whole(name, loaded, edit, dw, dh, cropping, plain)
     const index = edit.masks.findIndex((m) => m.id === state.mask)
     const show = state.tool === 'masks' && state.overlay && index >= 0
     const half = state.compare === 'split' && !cropping ? 2 : 0
@@ -371,6 +478,7 @@ async function paintOnce(fully = false) {
   }
   if (state.loaded !== loaded) return
   present(r.gpu, layers)
+  if (state.status) setSession({ status: null })
   // One frame at a time: frames sent faster than they are drawn only queue up, and the picture trails the hand.
   await r.gpu.device.queue.onSubmittedWorkDone()
   pace?.took(performance.now() - start)
@@ -451,17 +559,17 @@ async function sharpen(r: Renderer, loaded: Loaded, edit: Edit, half: 0 | 1 | 2,
   return true
 }
 
-/** What waits until the hand is off the controls: full detail, the histogram, the thumbnail. */
-async function settled() {
+/** What waits until the hand is off the controls: full detail, the histogram, the thumbnail, and last all of the film. */
+async function settled(patient = false) {
   const { loaded } = state
   if (!loaded || !canvas || state.view !== 'develop') return void (unsettled = false)
-  if (painting) return void (settle = window.setTimeout(() => void settled(), 40))
+  if (painting) return void (settle = window.setTimeout(() => void settled(patient), 40))
   const r = await renderer()
   const edit = currentEdit()
   try {
     painting = true
-    if (rough) await paintOnce(true)
-    if (!again && state.zoom !== 'fit' && state.tool !== 'crop') {
+    if (rough || (patient && plain)) await paintOnce(true, patient)
+    if (!again && !plain && state.zoom !== 'fit' && state.tool !== 'crop') {
       let drawn = false
       if (state.compare !== 'before') drawn = await sharpen(r, loaded, edit, state.compare === 'split' ? 2 : 0)
       if (!again && state.compare !== 'off') drawn = (await sharpen(r, loaded, beforeEdit(edit), state.compare === 'split' ? 1 : 0, 'before')) || drawn
@@ -469,7 +577,7 @@ async function settled() {
     }
     if (!again && state.tool !== 'crop' && canvas && state.loaded === loaded) {
       const [w, h] = fitted(edit, loaded)
-      const texture = state.compare === 'before' ? await r.whole('before', loaded, beforeEdit(edit), w, h) : await r.whole('fit', loaded, edit, w, h)
+      const texture = state.compare === 'before' ? await r.whole('before', loaded, beforeEdit(edit), w, h) : await r.whole('fit', loaded, edit, w, h, false, plain)
       const histogram = await r.histogram(texture)
       if (state.loaded === loaded) setSession({ histogram })
     }
@@ -481,8 +589,11 @@ async function settled() {
     painting = false
     if (again) void paintAll()
     else {
-      unsettled = false
-      sheetTimer = window.setTimeout(() => setSession({ sheet: state.sheet + 1 }), 700)
+      // Someone going through photos or films is on to the next one before this.
+      if (plain && !patient) settle = window.setTimeout(() => void settled(true), 450)
+      else unsettled = false
+      if (!patient) sheetTimer = window.setTimeout(() => setSession({ sheet: state.sheet + 1 }), 100)
+      void lookAhead()
     }
   }
 }
@@ -497,6 +608,17 @@ function queueThumb(wait: number) {
   const { loaded } = state
   if (loaded) thumbTimer = window.setTimeout(() => void makeThumb(loaded).catch(console.error), wait)
 }
+
+/** Draws what thumbnail is still owed to a photo that was left, after the one that is open now. */
+async function owed(old: Loaded) {
+  owing.add(old.id)
+  do await new Promise((r) => setTimeout(r, 100)); while (busy())
+  // It may have been closed meanwhile. The library then opens it once more for this.
+  await makeThumb(old, true).catch((error) => (error instanceof Closed ? photoById(old.id) && update(old.id, { stale: true }) : console.error(error)))
+  owing.delete(old.id)
+  void lookAhead()
+}
+const owing = new Set<string>()
 
 /** Draws the thumbnail anew if the edit has changed since. `now` does not wait for the view to be done. */
 async function makeThumb(loaded: Loaded, now = false) {
@@ -520,7 +642,7 @@ export async function small(loaded: Loaded, edit: Edit, long: number, bench: str
   try {
     const g = geometry(edit, loaded.width, loaded.height)
     const s = Math.min(1, long / Math.max(g.width, g.height))
-    const texture = await r.whole(bench, loaded, edit, Math.max(16, Math.round(g.width * s)), Math.max(16, Math.round(g.height * s)))
+    const texture = await r.whole(bench, loaded, edit, Math.max(16, Math.round(g.width * s)), Math.max(16, Math.round(g.height * s)), false, !r.quick(loaded, edit))
     const bytes = await r.pixels(texture, 'srgb', false)
     const image = new OffscreenCanvas(texture.width, texture.height)
     image.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(bytes), texture.width, texture.height), 0, 0)
@@ -532,7 +654,16 @@ export async function small(loaded: Loaded, edit: Edit, long: number, bench: str
     }
   }
 }
-export const busy = () => painting || (unsettled && state.view === 'develop')
+export const busy = () => drawing() || (unsettled && state.view === 'develop')
+/** The view is being drawn, or about to be. */
+export const drawing = () => painting || frame > 0
+
+/** The photo with an edit on each of some films, or on none, as small pictures. */
+export async function cards(loaded: Loaded, edit: Edit, ids: (string | null)[], long: number): Promise<ImageData[]> {
+  const g = geometry(edit, loaded.width, loaded.height)
+  const s = Math.min(1, long / Math.max(g.width, g.height))
+  return (await renderer()).cards(loaded, edit, ids.map((id) => ({ film: filmById(id) ?? null, table: id ? tableOf(id) : undefined })), Math.max(16, Math.round(g.width * s)), Math.max(16, Math.round(g.height * s)))
+}
 
 // --- From the screen to the photo ---------------------------------------------------------------------------------
 
@@ -586,19 +717,19 @@ export function clampCenter([x, y]: [number, number]): [number, number] {
   return [keep(x, p.w, width), keep(y, p.h, canvas.clientHeight)]
 }
 
-/** Lets go of the open photo if it is one of these. */
-export async function closePhotos(ids: string[]) {
+/** Lets go of these photos. */
+export function closePhotos(ids: string[]) {
+  letGo((id) => ids.includes(id))
   if (!state.photoId || !ids.includes(state.photoId)) return
   opening++
-  const { loaded } = state
-  stopDecoding?.()
   live = null
   setSession({ photoId: null, loaded: null, status: null, histogram: null })
-  if (loaded) (await renderer()).unload(loaded)
 }
 
 let filling = false
 const tried = new Set<string>()
+/** Ends the decoding of a photo for its preview: one that is being opened comes first. */
+let stopFilling = () => {}
 /** Develops a preview for photos whose files carry none that this browser can show (HDR shots hold HEIC). */
 export async function fillPreviews() {
   if (filling) return
@@ -607,17 +738,29 @@ export async function fillPreviews() {
     for (;;) {
       const photo = library().photos.find((p) => (p.stale || (!p.thumb && !tried.has(p.id))) && p.id !== state.photoId)
       if (!photo) return
-      tried.add(photo.id)
-      const loaded = await load(photo.id).catch(() => null)
-      if (!loaded) {
-        if (photo.stale) update(photo.id, { stale: false })
+      if (state.status || busy()) {
+        await new Promise((r) => setTimeout(r, 100))
         continue
       }
-      let blob: Blob | null = null
-      const { edit } = photoById(photo.id) ?? photo
-      while (!(blob = await small(loaded, edit, 640, 'thumb'))) await new Promise((r) => setTimeout(r, 80))
-      ;(await renderer()).unload(loaded)
-      update(photo.id, (p) => ({ thumb: blob, width: loaded.width, height: loaded.height, stale: p.edit !== edit }))
+      tried.add(photo.id)
+      const kept = held.get(photo.id)?.loaded
+      let wanted = true
+      stopFilling = () => (wanted = false)
+      try {
+        const loaded = kept ?? (await load(photo.id, undefined, () => wanted, (stop) => (stopFilling = () => ((wanted = false), stop()))))
+        try {
+          let blob: Blob | null = null
+          const { edit } = photoById(photo.id) ?? photo
+          while (!(blob = await small(loaded, edit, 640, 'thumb'))) await new Promise((r) => setTimeout(r, 80))
+          update(photo.id, (p) => ({ thumb: blob, width: loaded.width, height: loaded.height, stale: p.edit !== edit }))
+        } finally {
+          if (!kept) void (await renderer()).unload(loaded)
+        }
+      } catch (error) {
+        // One that had to give way has its turn again later. One that will not open is left as it is.
+        if (error instanceof Closed) tried.delete(photo.id)
+        else if (photo.stale) update(photo.id, { stale: false })
+      }
     }
   } catch (error) {
     console.error(error)

@@ -1,55 +1,85 @@
 // The left-hand panel: films as a contact sheet of this photo, presets, snapshots and history; or color grading.
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { hasTable } from '../engine/bake'
+import { Closed } from '../engine/renderer'
 import { neutral, paste, uid, type Edit, type Wheel } from '../state/edit'
 import { FILMS, filmById, type FilmInfo, type FilmKind } from '../state/films'
-import { goTo, photoById, savePresets, thumbUrl, update, useLibrary, type Preset } from '../state/library'
-import { apply, busy, change, currentEdit, dropHeld, editChanged, resetPaths, session, small, useEdit, useSession } from '../state/session'
+import { goTo, photoById, savePresets, update, useLibrary, type Preset } from '../state/library'
+import { apply, busy, cards, change, currentEdit, drawing, dropHeld, editChanged, renderer, resetPaths, session, useEdit, useSession } from '../state/session'
+import { findTables, makeTable, tableOf } from '../state/tables'
 import { Chips, EditSlider, Icon } from './bits'
 
 // --- Films --------------------------------------------------------------------------------------------------------
 
-const sheet = new Map<string, { key: string; blob: Blob }>()
+/** What each film's card shows, and of which photo and settings. */
+const sheet = new Map<string, { key: string; image: ImageData }>()
+const cardOf = (id: string) => document.querySelector<HTMLCanvasElement>(`.film[data-film="${id}"] canvas`)
 
-/** Draws this photo on each film in view, one at a time, whenever nothing else is being drawn. */
-function useSheet(shown: FilmInfo[], visible: React.RefObject<Set<string>>) {
-  const [, redraw] = useState(0)
+function show(canvas: HTMLCanvasElement | null, id: string) {
+  const image = sheet.get(id)?.image
+  if (!canvas || !image) return
+  if (canvas.width !== image.width) canvas.width = image.width
+  if (canvas.height !== image.height) canvas.height = image.height
+  canvas.getContext('2d')!.putImageData(image, 0, 0)
+}
+
+/** Draws this photo on every film, those in view first, between drawings of the photo itself. */
+function useSheet(visible: React.RefObject<Set<string>>) {
   const turn = useSession((s) => s.sheet)
   const loaded = useSession((s) => s.loaded)
-  const run = useRef(0)
   useEffect(() => {
-    const mine = ++run.current
     if (!loaded) return
+    let on = true
     const edit = currentEdit()
     const plain: Edit = { ...edit, masks: [], spots: [], effects: neutral().effects }
     const key = JSON.stringify([loaded.id, { ...plain, film: null }])
-    const failed = new Set<string>()
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
     void (async () => {
-      await new Promise((r) => setTimeout(r, 250))
-      for (;;) {
-        const next = [null, ...shown].find((f) => visible.current!.has(f?.id ?? 'none') && !failed.has(f?.id ?? 'none') && sheet.get(f?.id ?? 'none')?.key !== key)
-        if (next === undefined || run.current !== mine || session().loaded !== loaded) return
-        if (busy()) {
-          await new Promise((r) => setTimeout(r, 60))
+      await wait(40)
+      const left = new Set(['none', ...FILMS.map((f) => f.id)].filter((id) => sheet.get(id)?.key !== key))
+      if (left.size) await findTables([...left].filter((id) => id !== 'none'))
+      while (on && left.size) {
+        // The photo itself comes first.
+        if (drawing()) {
+          await wait(16)
           continue
         }
-        // Grain cannot be seen this small, and making it for each film would drop that of the photo's own.
-        const film = { ...neutral().film, grain: 0, id: next?.id ?? null, format: next && /^instax/.test(next.id) ? next.format : '35mm' }
-        const blob = await small(loaded, { ...plain, film }, 288, 'sheet').catch(() => (failed.add(next?.id ?? 'none'), null))
-        if (run.current !== mine) return
-        if (blob) {
-          sheet.set(next?.id ?? 'none', { key, blob })
-          redraw((n) => n + 1)
+        const order = [...left].sort((a, b) => Number(visible.current!.has(b)) - Number(visible.current!.has(a)))
+        const drawable = order.filter((id) => id === 'none' || tableOf(id)).slice(0, 12)
+        const next = order.find((id) => id !== 'none' && hasTable(filmById(id)!))
+        // The engine develops those that can have no table, last.
+        const now = drawable.length ? drawable : [next ?? order[0]]
+        // The rest keeps the graphics card busy for a while the first time, so all of the photo is done before it.
+        if (!drawable.length && busy()) {
+          await wait(50)
+          continue
         }
-        await new Promise((r) => setTimeout(r, 12))
+        try {
+          // The page's own engine starts before the one that makes tables: a film may be picked any moment.
+          if (!drawable.length) await (await (await renderer()).film()).start()
+          if (!drawable.length && next) await makeTable(await renderer(), next)
+          else {
+            const images = await cards(loaded, plain, now.map((id) => (id === 'none' ? null : id)), 288)
+            if (!on) return
+            now.forEach((id, i) => {
+              sheet.set(id, { key, image: images[i] })
+              show(cardOf(id), id)
+              left.delete(id)
+            })
+          }
+        } catch (error) {
+          if (error instanceof Closed) return
+          console.error(error)
+          for (const id of now) left.delete(id)
+        }
+        await wait(0)
       }
     })()
-    return () => { run.current++ }
-  }, [turn, loaded, shown.map((f) => f.id).join()])
+    return () => { on = false }
+  }, [turn, loaded])
 }
 
 function FilmCard({ info, on, watch }: { info: FilmInfo | null; on: boolean; watch: (el: HTMLElement | null) => void }) {
-  const loaded = useSession((s) => s.loaded)
-  const made = loaded ? sheet.get(info?.id ?? 'none') : undefined
   const pick = () => {
     const edit = currentEdit()
     const film = info ? { ...edit.film, id: info.id, medium: 'auto', push: 0, format: /^instax/.test(info.id) ? info.format : /^instax/.test(edit.film.format) ? '35mm' : edit.film.format } : neutral().film
@@ -57,7 +87,7 @@ function FilmCard({ info, on, watch }: { info: FilmInfo | null; on: boolean; wat
   }
   return (
     <button className="film" ref={watch} data-film={info?.id ?? 'none'} aria-pressed={on} onClick={pick}>
-      <span className="shot" style={{ backgroundImage: made ? `url(${thumbUrl(made.blob)})` : undefined }} />
+      <canvas className="shot" ref={(el) => show(el, info?.id ?? 'none')} />
       <span style={{ minWidth: 0 }}><b>{info?.name ?? 'No film'}</b><span className="quiet small">{info ? `${info.type}` : 'Digital'}</span></span>
     </button>
   )
@@ -72,18 +102,14 @@ function Films() {
   const films = FILMS.filter((f) => (kind === 'all' || f.kind === kind) && words.every((w) => `${f.name} ${f.maker} ${f.type} ${f.iso}`.toLowerCase().includes(w)))
   const visible = useRef(new Set<string>())
   const watcher = useRef<IntersectionObserver | null>(null)
-  const [, seen] = useState(0)
-  const box = useRef<HTMLDivElement>(null)
   if (!watcher.current && typeof IntersectionObserver !== 'undefined')
     watcher.current = new IntersectionObserver((entries) => {
-      let more = false
       for (const e of entries) {
         const id = (e.target as HTMLElement).dataset.film!
-        if (e.isIntersecting) (more ||= !visible.current.has(id)), visible.current.add(id)
+        if (e.isIntersecting) visible.current.add(id)
         else visible.current.delete(id)
       }
-      if (more) seen((n) => n + 1)
-    }, { rootMargin: '120px' })
+    })
   // Kept the same from one drawing to the next, or every card would be unwatched and watched again each time.
   const watch = useCallback((el: HTMLElement | null) => {
     if (!el) return
@@ -91,7 +117,7 @@ function Films() {
     watcher.current?.observe(el)
     return () => { watcher.current?.unobserve(el); visible.current.delete(id) }
   }, [])
-  useSheet([...films].filter((f) => visible.current.has(f.id)), visible)
+  useSheet(visible)
   return (
     <>
       <div className="pad">
@@ -101,7 +127,7 @@ function Films() {
         </label>
         <Chips label="Kind of film" value={kind} options={[['all', 'All'], ['color', 'Color'], ['slide', 'Slide'], ['cine', 'Cine'], ['bw', 'B&W']]} onPick={setKind} />
       </div>
-      <div className="scroll" ref={box}>
+      <div className="scroll">
         <div className="sheet">
           {!words.length && kind === 'all' && <FilmCard info={null} on={!current} watch={watch} />}
           {films.map((f) => <FilmCard key={f.id} info={f} on={f.id === current} watch={watch} />)}

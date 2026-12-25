@@ -119,7 +119,7 @@ export class Gpu {
 
 const HalfArray = (globalThis as { Float16Array?: new (from: Float32Array) => { buffer: ArrayBuffer } }).Float16Array
 
-function halves(data: Float32Array): Uint16Array<ArrayBuffer> {
+export function halves(data: Float32Array): Uint16Array<ArrayBuffer> {
   if (HalfArray) return new Uint16Array(new HalfArray(data).buffer)
   const bits = new Uint32Array(data.buffer, data.byteOffset, data.length)
   const out = new Uint16Array(data.length)

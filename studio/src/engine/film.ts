@@ -16,8 +16,20 @@ interface EngineModule {
   _malloc(n: number): number
   _free(p: number): void
   ccall(name: string, ret: string, types: string[], args: number[], options: { async: boolean }): Promise<number>
-  _vogelGpu: { textures: Map<number, { tex: GPUTexture }>; hadError: boolean; lastError: string }
+  _vogelGpu: EngineGpu
   [name: string]: unknown
+}
+
+interface EngineGpu {
+  textures: Map<number, { tex: GPUTexture }>
+  modules: Map<string, GPUShaderModule>
+  computePipelines: Map<number, unknown>
+  computeByKey: Map<string, number>
+  renderPipelines: Map<number, unknown>
+  renderByKey: Map<string, number>
+  nextId: number
+  hadError: boolean
+  lastError: string
 }
 
 export interface CameraSensor {
@@ -52,7 +64,7 @@ export function mediumOf(film: Film): string {
 export const hasTones = (medium: string) => !['negative', 'screen', 'lab-scan', 'telecine', 'vc_bw_multigrade'].includes(medium)
 
 /** The film settings as the engine's numbers, for a whole photo of `width` by `height` pixels. */
-export function filmSlots(film: Film, info: FilmInfo, width: number, height: number, headroom: number, o: { seed?: number; steady?: boolean } = {}) {
+export function filmSlots(film: Film, info: FilmInfo, width: number, height: number, headroom: number, o: { seed?: number; steady?: boolean; metered?: boolean } = {}) {
   const v = new Float64Array(SLOTS.length)
   const put = (values: Partial<Record<Slot, number>>) => {
     for (const [name, value] of Object.entries(values)) v[SLOT[name as Slot]] = value as number
@@ -108,7 +120,7 @@ export function filmSlots(film: Film, info: FilmInfo, width: number, height: num
     VC_MAGENTA: harder * 0.9, VC_YELLOW: softer * 0.4, CALLIER_BLEND: harder,
     PRINTER_LIGHTS_R: lights[0], PRINTER_LIGHTS_G: lights[1], PRINTER_LIGHTS_B: lights[2],
     DICHROIC_C: keys[0], DICHROIC_M: keys[1], DICHROIC_Y: keys[2],
-    DIGITAL_PAPER_GRADE: 2, AUTO_EXPOSE: onScreen ? 1 : 0, DIGITAL_REF_STYLE: onScreen ? 3 : 0,
+    DIGITAL_PAPER_GRADE: 2, AUTO_EXPOSE: onScreen && o.metered !== false ? 1 : 0, DIGITAL_REF_STYLE: onScreen ? 3 : 0,
     DISPLAY_GAMUT: 1, DISPLAY_TRANSFER: 1,
     GATE_WIDTH_MM: width / pixelsPerMM, GATE_HEIGHT_MM: height / pixelsPerMM,
     WB_R: 1, WB_G: 1, WB_B: 1,
@@ -160,6 +172,51 @@ export function scanLight(film: Film): [number, number, number] {
   return cc.map((v) => 2 ** (unlit ? film.print : 0) * 10 ** (-v * 0.012)) as [number, number, number]
 }
 
+// What the engine compiles before it first develops anything, whatever film that is.
+export const COMPUTE = `build_exposure_lut build_bayes_exposure_lut build_film_to_receiver_lut build_print_to_xyz_lut build_print_to_xyz_status_a_lut
+  build_digital_reference_lut upstream_expose pyramid_downsample separable_blur separable_blur_h16 separable_blur_v16 separable_blur_v16_mix
+  scatter_combine medium_mtf_density_2d medium_mtf_density_mono_2d develop_pre_dir develop_finalize_emulsion_u16
+  develop_finalize_emulsion_mono_r32f direct_view_to_linear direct_view_mono_to_linear digital_to_linear digital_mono_to_linear
+  output_effects hdr_histogram_reduce hdr_preview_composite emulsion_deposit_dye emulsion_fft_512 emulsion_synthesize_silver
+  emulsion_pack_fine_atlas emulsion_aperture_convolve emulsion_pitch_stats emulsion_pitch_normalize film_stats_reduce_u16
+  film_stats_reduce_mono print_expose_color print_expose_mono_vc linear_sum_pass print_develop_u16 print_display_to_linear
+  print_display_mono_to_linear print_calib_probe print_meter_grid print_meter_grid_mono`.split(/\s+/)
+export const DRAWN = `fused_direct_view_frag fused_direct_view_mono_frag fused_digital_frag fused_digital_mono_frag display_pack_frag
+  fused_print_display_frag fused_print_display_mono_frag`.split(/\s+/)
+
+/**
+ * Compiles those in the background, a few at a time, and hands them to the engine. Left to itself it compiles them in
+ * a way that stops all else the browser draws, for seconds. One that fails here is left to it, to report.
+ */
+async function compile(device: GPUDevice, g: EngineGpu, shaders: Record<string, string>) {
+  const load = (stem: string) => {
+    let module = g.modules.get(stem)
+    if (!module) g.modules.set(stem, (module = device.createShaderModule({ label: stem, code: shaders[stem] })))
+    return { module, entryPoint: /@(?:compute|vertex|fragment)[^;{]*?fn (\w+)\(/.exec(shaders[stem])![1] }
+  }
+  const keep = (pipelines: Map<number, unknown>, byKey: Map<string, number>, key: string, pso: GPUComputePipeline | GPURenderPipeline) => {
+    pipelines.set(g.nextId, { pso, bgl0: pso.getBindGroupLayout(0) })
+    byKey.set(key, g.nextId++)
+  }
+  const jobs = [
+    ...COMPUTE.map((stem) => async () => {
+      const compute = load(stem)
+      keep(g.computePipelines, g.computeByKey, `${stem}::${compute.entryPoint}`, await device.createComputePipelineAsync({ layout: 'auto', compute }))
+    }),
+    ...DRAWN.flatMap((stem) => (['rgba8unorm', 'rgba16float'] as const).map((format) => async () => {
+      const [vertex, fragment] = [load('fullscreen_vs'), load(stem)]
+      keep(g.renderPipelines, g.renderByKey, `fullscreen_vs::${vertex.entryPoint}->${stem}::${fragment.entryPoint}::${format}`,
+        await device.createRenderPipelineAsync({ layout: 'auto', vertex, fragment: { ...fragment, targets: [{ format }] }, primitive: { topology: 'triangle-list' } }))
+    })),
+  ]
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    for (let job = jobs.shift(); job; job = jobs.shift()) await job().catch(() => {})
+  }))
+}
+
+/** All that the engine makes the grain of a film from. Its size, its strength and the size of the picture come later. */
+const grainOf = (film: Film) => JSON.stringify([film.id, film.push, film.expired, film.bleach > 0])
+
 export class FilmEngine {
   private queue: Promise<unknown> = Promise.resolve()
   private slotsAt: number
@@ -170,17 +227,23 @@ export class FilmEngine {
   private m: EngineModule
   private handle: number
 
-  private constructor(m: EngineModule, handle: number) {
+  private started: Promise<void> | undefined
+  /** The film whose grain the engine has made and still has. It keeps that of one at a time. */
+  private grain = ''
+  private compile: () => Promise<void>
+
+  private constructor(m: EngineModule, handle: number, compile: () => Promise<void>) {
     this.m = m
     this.handle = handle
+    this.compile = compile
     this.slotsAt = m._malloc(SLOTS.length * 8)
     this.curveAt = m._malloc(243 * 4)
     this.matrixAt = m._malloc(9 * 4)
     this.cachedAt = m._malloc(4)
   }
 
-  static async create(device: GPUDevice, name: string): Promise<FilmEngine> {
-    const at = (path: string) => new URL(`engine/${path}`, document.baseURI).href
+  static async create(device: GPUDevice, name: string, base = document.baseURI): Promise<FilmEngine> {
+    const at = (path: string) => new URL(`engine/${path}`, base).href
     const load = async (path: string) => {
       const response = await fetch(at(path))
       if (!response.ok) throw new Error(`The film engine could not be loaded (${path}, ${response.status}).`)
@@ -217,7 +280,7 @@ export class FilmEngine {
     }
     const handle = lend(pack, (p, n) => fn('_vogel_create')(p, n))
     lend(prior, (p, n) => fn('_vogel_load_reflectance_prior')(handle, p, n))
-    return new FilmEngine(m, handle)
+    return new FilmEngine(m, handle, () => compile(device, m._vogelGpu, shaders))
   }
 
   private fn(name: string) {
@@ -243,6 +306,16 @@ export class FilmEngine {
     } finally {
       this.m._free(p)
     }
+  }
+
+  /** Whether a film can be developed without its grain being made first, which takes ten times as long as the picture. */
+  hasGrain(film: Film): boolean {
+    return film.grain <= 0 || this.grain === grainOf(film)
+  }
+
+  /** Has it ready to develop, which takes a while the first time. The first film to be developed does this too. */
+  start(): Promise<void> {
+    return (this.started ??= this.compile())
   }
 
   /** Runs `work` once everything asked for before it is done: the engine does one thing at a time. */
@@ -271,10 +344,13 @@ export class FilmEngine {
     seed?: number
     /** Color only, pixel by pixel, for a lookup table. */
     steady?: boolean
+    /** Off: a slide is not brightened for how light the picture is. */
+    metered?: boolean
   }): Promise<GPUTexture> {
     const { m, handle } = this
     const info = filmById(o.film.id)
     if (!info) throw new Error(`There is no film called ${o.film.id}.`)
+    await this.start()
     const input = this.fn('prepare_input_gpu')(handle, o.width, o.height, o.content >>> 0, 0x44524b31, this.cachedAt)
     if (!input) throw new Error(`The film engine could not take this photo: ${this.error()}`)
     if (!m.HEAP32[this.cachedAt >> 2]) await o.fill(this.texture(input))
@@ -292,6 +368,7 @@ export class FilmEngine {
     const [x, y, w, h] = o.region ?? [0, 0, o.width, o.height]
     const id = await m.ccall('vogel_render_still_gpu', 'number', Array(7).fill('number'), [handle, o.slot ?? 0, x, y, w, h, 1], { async: true })
     if (!id) throw new Error(`${info.name} could not be developed: ${this.error()}`)
+    if (o.film.grain > 0) this.grain = grainOf(o.film)
     return this.texture(id)
   }
 }

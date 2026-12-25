@@ -7,6 +7,7 @@ const { analyse } = await import('../src/engine/analyse.ts')
 const color = await import('../src/engine/color.ts')
 const { covered, fitCrop, fromSource, geometry, toSource } = await import('../src/engine/geometry.ts')
 const { curveThrough, finishParams, maskParams, regionCurve, sceneParams, whiteMatrix } = await import('../src/engine/settings.ts')
+const { COMPUTE, DRAWN } = await import('../src/engine/film.ts')
 const { iccProfile } = await import('../src/engine/export.ts')
 const { GROUPS, neutral, newMaskAdjust, newPart, paste, revive, set, starting } = await import('../src/state/edit.ts')
 
@@ -182,4 +183,11 @@ test('a turned or flipped photo keeps its Transform', () => {
     const same = toSource(before, 1 - u, v)
     toSource(mirror, u, v).forEach((x, i) => near(x, same[i], 1e-9))
   }
+})
+
+const shaders = new URL('../public/engine/shaders/wgsl-bundle.json', import.meta.url)
+test('what the engine compiles before its first film is compiled ahead', { skip: !existsSync(shaders) && 'run npm run assets first' }, () => {
+  const source = JSON.parse(readFileSync(shaders, 'utf8'))
+  for (const stem of [...COMPUTE, ...DRAWN, 'fullscreen_vs']) assert.equal(source[stem]?.match(/@(?:compute|vertex|fragment)[^;{]*?fn \w+\(/g)?.length, 1, stem)
+  assert.equal(new Set([...COMPUTE, ...DRAWN]).size, 50)
 })

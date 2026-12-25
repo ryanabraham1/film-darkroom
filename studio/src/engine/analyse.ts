@@ -50,12 +50,19 @@ function box(src: Float32Array, w: number, h: number, r: number): Float32Array {
 function least(src: Float32Array, w: number, h: number, r: number): Float32Array {
   const pass = (from: Float32Array, n: number, m: number, step: number, line: number) => {
     const to = new Float32Array(from.length)
-    for (let j = 0; j < m; j++)
+    for (let j = 0; j < m; j++) {
+      const row = j * line
+      // Where the least value in reach is. The reach is only searched again once that place has left it.
+      let at = -1
       for (let i = 0; i < n; i++) {
-        let v = Infinity
-        for (let k = Math.max(0, i - r); k <= Math.min(n - 1, i + r); k++) v = Math.min(v, from[j * line + k * step])
-        to[j * line + i * step] = v
+        const end = Math.min(n - 1, i + r)
+        if (at < i - r || at < 0) {
+          at = Math.max(0, i - r)
+          for (let k = at + 1; k <= end; k++) if (from[row + k * step] <= from[row + at * step]) at = k
+        } else if (from[row + end * step] <= from[row + at * step]) at = end
+        to[row + i * step] = from[row + at * step]
       }
+    }
     return to
   }
   return pass(pass(src, w, h, 1, w), h, w, w, 1)
@@ -65,9 +72,9 @@ function least(src: Float32Array, w: number, h: number, r: number): Float32Array
 function guided(guide: Float32Array, p: Float32Array, w: number, h: number, r: number, eps: number) {
   const product = (a: Float32Array, b: Float32Array) => a.map((v, i) => v * b[i])
   const mg = box(guide, w, h, r)
-  const mp = box(p, w, h, r)
+  const mp = p === guide ? mg : box(p, w, h, r)
   const gg = box(product(guide, guide), w, h, r)
-  const gp = box(product(guide, p), w, h, r)
+  const gp = p === guide ? gg : box(product(guide, p), w, h, r)
   const a = new Float32Array(guide.length)
   const b = new Float32Array(guide.length)
   for (let i = 0; i < a.length; i++) {
@@ -96,7 +103,11 @@ export function analyse(rgb: Float32Array, w: number, h: number): Analysis {
   const long = Math.max(w, h)
   const veil = least(dark, w, h, Math.max(1, Math.round(long / 140)))
   // The air's color: the pixels whose darkest channel stays brightest over a patch.
-  const order = Array.from(veil.keys()).sort((a, b) => veil[b] - veil[a]).slice(0, Math.max(16, Math.round(n / 500)))
+  const count = Math.min(n, Math.max(16, Math.round(n / 500)))
+  const edge = veil.slice().sort()[n - count]
+  const order: number[] = []
+  for (let i = 0; i < n; i++) if (veil[i] > edge) order.push(i)
+  for (let i = 0; i < n && order.length < count; i++) if (veil[i] === edge) order.push(i)
   const air: [number, number, number] = [0, 0, 0]
   for (const i of order) for (let c = 0; c < 3; c++) air[c] += rgb[i * 3 + c] / order.length
   const ratio = new Float32Array(n)
@@ -114,14 +125,16 @@ export function analyse(rgb: Float32Array, w: number, h: number): Analysis {
 
   // Gray: iterate towards the pixels nearest neutral, leaving out what is nearly black or clipped.
   const gray: [number, number, number] = [1, 1, 1]
+  const stops = rgb.map((v) => Math.log2(Math.max(v, 1e-5)))
   for (let pass = 0; pass < 6; pass++) {
     const sum = [0, 0, 0]
     const reach = pass === 0 ? 3 : 0.5
+    const [red, green, blue] = gray.map(Math.log2)
     for (let i = 0; i < n; i++) {
       if (light[i] < tones[10] || light[i] > tones[97]) continue
-      const r = Math.log2(Math.max(rgb[i * 3], 1e-5) / gray[0])
-      const g = Math.log2(Math.max(rgb[i * 3 + 1], 1e-5) / gray[1])
-      const b = Math.log2(Math.max(rgb[i * 3 + 2], 1e-5) / gray[2])
+      const g = stops[i * 3 + 1] - green
+      const r = stops[i * 3] - red
+      const b = stops[i * 3 + 2] - blue
       const off = Math.hypot(r - g, b - g)
       if (off > reach) continue
       const weight = 1 / (rgb[i * 3 + 1] + 0.01)

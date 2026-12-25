@@ -175,7 +175,7 @@ export function Library({ chosen, onChoose }: { chosen: string[]; onChoose: (ids
             <h2>Remove {chosen.length === 1 ? photos.find((p) => p.id === chosen[0])?.name ?? 'this photo' : `${chosen.length} photos`}?</h2>
             <p className="quiet">This deletes the copy in this browser and its edits, and can't be undone. The file you added it from is not touched.</p>
             <div className="end"><button className="soft" autoFocus onClick={() => setAsking(false)}>Keep</button>
-              <button className="solid" onClick={() => { void remove(chosen); onChoose([]); setAsking(false); void closePhotos(chosen) }}>Remove</button></div>
+              <button className="solid" onClick={() => { void remove(chosen); onChoose([]); setAsking(false); closePhotos(chosen) }}>Remove</button></div>
           </div>
         </Dialog>
       )}

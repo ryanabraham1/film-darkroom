@@ -57,7 +57,7 @@ h1, h2, h3, p { margin: 0; font-size: inherit; }
 .film { display: flex; flex-direction: column; gap: 6px; padding: 6px; border-radius: 6px; min-width: 0; }
 .film:hover { background: #2c2c2c; }
 .film[aria-pressed='true'] { background: var(--on); }
-.film .shot { width: 100%; aspect-ratio: 4 / 3; border-radius: 3px; background: #1b1b1b center / cover; }
+.film .shot { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 3px; background: #1b1b1b; object-fit: cover; }
 .film b { display: block; font-weight: 500; color: var(--strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 6px; width: 100%; }
 button.row:hover, .row.item:hover { background: #2c2c2c; }

@@ -1,5 +1,6 @@
 // Gathers what the app loads at run time into public/: the film engine and its shaders, the RAW decoder,
 // the film list, and the camera sensitivities. Build the engine, decoder and denoiser first (see README.md).
+import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,6 +18,10 @@ for (const [from, to] of [['web/public/vogel', 'engine'], ['web/public/raw', 'ra
 if (!existsSync(join(out, 'models/nafnet-sidd-32.onnx'))) throw new Error('The video denoiser is missing: run tools/build-denoise-model.py first')
 rmSync(join(out, 'engine/shaders/wgsl'), { recursive: true, force: true }) // the bundle has them all
 mkdirSync(join(out, 'data'), { recursive: true })
+// What the app draws with the engine and keeps in the browser is drawn anew when any of these change.
+const engine = createHash('sha1')
+for (const file of ['vogel.wasm', 'full_catalog.ffpack', 'rec2020-reflectance-prior.coeff', 'shaders/wgsl-bundle.json']) engine.update(readFileSync(join(out, 'engine', file)))
+writeFileSync(join(out, 'data/engine.txt'), engine.digest('hex'))
 
 const ISO = {
   aerocolor2460: 125, aerochrome1443: 400, doublex5222: 250, infraredcolor: 400, instaxmini: 800,

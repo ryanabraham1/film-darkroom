@@ -4,6 +4,7 @@ import { BASE_K, BASE_N, BASE_TOP, LMS_OKLAB, P3_LMS, REC2020_LMS, REC2020_LUMA,
 import { Layout } from './layout'
 import { REACH } from './smart'
 import { SPOT_STRIDE } from './heal'
+import { WORK_WGSL } from '../video/spaces'
 
 const f = (v: number) => (Number.isInteger(v) ? `${v}.0` : `${v}`)
 /** A row matrix as WGSL, which takes columns. */
@@ -381,6 +382,21 @@ fn mask(i: u32, uv: vec2f, value: f32, lab: vec3f) -> f32 {
   c *= exp2(up);
   if (a[8] != 0.0) { c = max(mix(vec3f(dot(c, LUMA)), c, max(1.0 + a[8], 0.0)), vec3f(0.0)); }
   textureStore(target_, p, vec4f(min(c, vec3f(4096.0)), s.a));
+}`
+
+/** Scene light through a film's table of colors (see bake.ts), then `lift` times as bright. */
+export const TABLE_SHADER = WORK_WGSL + `
+@group(0) @binding(0) var<uniform> lift: vec4f;
+@group(0) @binding(1) var source: texture_2d<f32>;
+@group(0) @binding(2) var table: texture_3d<f32>;
+@group(0) @binding(3) var smooth_: sampler;
+@group(0) @binding(4) var target_: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  if (any(id.xy >= textureDimensions(target_))) { return; }
+  let n = f32(textureDimensions(table).x);
+  let at = clamp(to_work(textureLoad(source, id.xy, 0).rgb), vec3f(0.0), vec3f(1.0));
+  let c = textureSampleLevel(table, smooth_, (at * (n - 1.0) + 0.5) / n, 0.0).rgb;
+  textureStore(target_, id.xy, vec4f(min(c * c * c * lift.x, vec3f(1.0)), 1.0));
 }`
 
 export const FINISH_SHADER = FINISH.wgsl + OKLAB + `

@@ -60,8 +60,8 @@ export const mediumName = (id: string) => MEDIA.find((m) => m.id === id)?.name ?
 
 let loaded: Promise<FilmInfo[]> | undefined
 export let FILMS: FilmInfo[] = []
-export const loadFilms = () =>
-  (loaded ??= fetch(new URL('data/films.json', document.baseURI)).then(async (r) => {
+export const loadFilms = (base = document.baseURI) =>
+  (loaded ??= fetch(new URL('data/films.json', base)).then(async (r) => {
     if (!r.ok) throw new Error('The film list could not be loaded.')
     // Popular films first, then the rest by name.
     const first = ['portra400', 'gold200', 'portra160', 'portra800', 'ektar100', 'ultramax400', 'velvia50', 'provia100f',

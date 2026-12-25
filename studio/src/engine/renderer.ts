@@ -2,8 +2,10 @@
 // uses changes, so moving a color slider does not develop the film again.
 import { areaOf, bringAreas } from '../state/areas'
 import type { Edit } from '../state/edit'
-import { filmById } from '../state/films'
+import { filmById, type FilmInfo } from '../state/films'
 import { resize } from '../video/mattes'
+import { toWork } from '../video/spaces'
+import { SIDE, usually, type Table } from './bake'
 import { BrushLayer, layerSize } from './brush'
 import { P3_SRGB, type Mat3 } from './color'
 import type { Decoded } from './decode.worker'
@@ -15,7 +17,7 @@ import {
   activeMasks, curveTable, finishParams, layersOf, maskParams, placeParams, sceneParams, type MaskLayer, type PhotoFacts,
 } from './settings'
 import {
-  BLUR, BLUR_SHADER, COUNT_SHADER, FINISH_SHADER, HALVE, NOISE, NOISE_SHADER, PACK_SHADER, PLACE_SHADER, SCENE_SHADER, UPLOAD,
+  BLUR, BLUR_SHADER, COUNT_SHADER, FINISH_SHADER, HALVE, NOISE, NOISE_SHADER, PACK_SHADER, PLACE_SHADER, SCENE_SHADER, TABLE_SHADER, UPLOAD,
 } from './shaders'
 
 export interface Loaded extends PhotoFacts {
@@ -55,7 +57,11 @@ export class Renderer {
   private contents = new Map<string, number>()
   private nextContent = 1
   private engine: Promise<FilmEngine> | null = null
+  private running: FilmEngine | null = null
   private spare: GPUBuffer[] = []
+  private tables = new Map<Table, GPUTexture>()
+  /** What cameras see of films, as far as the engine has worked it out and still has it, the last used at the end. */
+  private met = new Set<string>()
 
   readonly gpu: Gpu
 
@@ -64,13 +70,13 @@ export class Renderer {
   }
 
   film(): Promise<FilmEngine> {
-    return (this.engine ??= FilmEngine.create(this.gpu.device, this.gpu.name).catch((error) => {
+    return (this.engine ??= FilmEngine.create(this.gpu.device, this.gpu.name).then((engine) => (this.running = engine), (error) => {
       this.engine = null
       throw error
     }))
   }
 
-  load(id: string, decoded: Decoded, sensor: CameraSensor | null): Loaded {
+  async load(id: string, decoded: Decoded, sensor: CameraSensor | null): Promise<Loaded> {
     const { gpu } = this
     const { device } = gpu
     const { width, height, pixels, analysis } = decoded
@@ -80,8 +86,9 @@ export class Renderer {
     const photo = gpu.texture(width, height, 'rgba16float', { mipLevelCount: levels })
     const upload = gpu.compute(UPLOAD)
     const scale = new Uint32Array(new Float32Array([decoded.scale]).buffer)[0]
-    // Rows go up a slice at a time: a whole photo can be more than one buffer may hold. A slice must start on a word.
-    const rows = Math.max(2, Math.floor((64 * 1024 * 1024) / (width * 6)) & ~1)
+    // Rows go up a slice at a time, so that neither the page nor the screen has to stand still for a whole photo.
+    // A slice must start on a word.
+    const rows = Math.max(2, Math.floor((8 * 1024 * 1024) / (width * 6)) & ~1)
     for (let y = 0; y < height; y += rows) {
       const n = Math.min(rows, height - y)
       const words = gpu.buffer(pixels.subarray(y * width * 3, (y + n) * width * 3))
@@ -91,6 +98,7 @@ export class Renderer {
       device.queue.submit([encoder.finish()])
       words.destroy()
       u.destroy()
+      await device.queue.onSubmittedWorkDone()
     }
     const encoder = device.createCommandEncoder()
     for (let level = 1; level < levels; level++)
@@ -122,7 +130,7 @@ export class Renderer {
     return this.alone(photo, async () => {
       photo.closed = true
       for (const texture of [photo.photo, photo.tone, photo.haze]) texture.destroy()
-      for (const bench of this.benches.values()) bench.keys = {}
+      for (const bench of this.benches.values()) if (Object.values(bench.keys).some((key) => key.includes(photo.id))) bench.keys = {}
     }).catch(() => {})
   }
 
@@ -270,19 +278,54 @@ export class Renderer {
     curves.destroy()
   }
 
-  /** The whole photo at a size, for the fitted view and thumbnails. */
-  whole(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, uncropped = false): Promise<GPUTexture> {
-    return this.alone(photo, () => this.drawWhole(name, photo, edit, outW, outH, uncropped), edit)
+  /**
+   * The whole photo at a size, for the fitted view and thumbnails. `plain` leaves out what the engine has not made yet:
+   * what this camera's sensor sees that others do not, and the grain. Both are hard to notice at this size, but the
+   * first takes a graphics card up to a hundred times as long as the picture, once for each film in each light, the
+   * second ten times as long, once for each film, and nothing else is drawn meanwhile.
+   */
+  whole(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, uncropped = false, plain = false): Promise<GPUTexture> {
+    return this.alone(photo, () => this.drawWhole(name, photo, edit, outW, outH, uncropped, plain), edit)
   }
 
   /** Whether `whole` would only have to finish the picture: everything heavier is as the edit wants it. */
-  developed(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, uncropped = false): boolean {
+  developed(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, uncropped = false, plain = false): boolean {
     const bench = this.benches.get(name)
     return bench?.width === outW && bench.height === outH && bench.keys.scene === this.sceneKey(photo, frame(edit, uncropped), outW, outH)
-      && (!edit.film.id || bench.keys.film === JSON.stringify(edit.film))
+      && (!edit.film.id || bench.keys.film === this.filmKey(photo, edit, plain))
   }
 
-  private async drawWhole(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, uncropped: boolean): Promise<GPUTexture> {
+  /** The film and the camera's sensor as the engine is to have them. */
+  private parts(photo: Loaded, edit: Edit, plain: boolean) {
+    return {
+      film: plain && !this.running?.hasGrain(edit.film) ? { ...edit.film, grain: 0 } : edit.film,
+      sensor: plain && !this.met.has(this.meeting(photo, edit) ?? '') ? null : photo.sensor,
+    }
+  }
+
+  private filmKey(photo: Loaded, edit: Edit, plain: boolean) {
+    const { film, sensor } = this.parts(photo, edit, plain)
+    return JSON.stringify([film, sensor?.kelvin ?? 0])
+  }
+
+  private meeting = (photo: Loaded, edit: Edit) => (photo.sensor && edit.film.id ? `${edit.film.id} ${photo.sensor.kelvin} ${photo.sensor.matrix.join()}` : null)
+
+  /** Whether a `plain` picture would have all there is. */
+  quick(photo: Loaded, edit: Edit): boolean {
+    const key = this.meeting(photo, edit)
+    return !edit.film.id || ((!key || this.met.has(key)) && !!this.running?.hasGrain(edit.film))
+  }
+
+  private meet(photo: Loaded, edit: Edit) {
+    const key = this.meeting(photo, edit)
+    if (!key) return
+    this.met.delete(key)
+    this.met.add(key)
+    // The engine keeps 64 tables of all kinds, a few for each film.
+    if (this.met.size > 10) this.met.delete(this.met.values().next().value!)
+  }
+
+  private async drawWhole(name: string, photo: Loaded, edit: Edit, outW: number, outH: number, uncropped: boolean, plain: boolean): Promise<GPUTexture> {
     const bench = this.bench(name, outW, outH)
     const g = geometry(edit, photo.width, photo.height, uncropped)
     const framed = frame(edit, uncropped)
@@ -293,18 +336,20 @@ export class Renderer {
     }
     let source = this.surface(bench, 'scene')
     if (edit.film.id) {
-      const filmKey = JSON.stringify(edit.film)
+      const filmKey = this.filmKey(photo, edit, plain)
       const film = this.surface(bench, 'film')
       if (bench.keys.film !== filmKey) {
         const scene = source
+        const { film: developed, sensor } = this.parts(photo, edit, plain)
         const engine = await this.film()
         await engine.exclusive(async () => {
           const result = await engine.develop({
-            film: edit.film, width: outW, height: outH, content: this.content(sceneKey), sensor: photo.sensor, headroom: 1,
+            film: developed, width: outW, height: outH, content: this.content(sceneKey), sensor, headroom: 1,
             fill: (target) => this.copy(scene, target, [0, 0], [0, 0], [outW, outH]),
           })
           this.copy(result, film, [0, 0], [0, 0], [outW, outH])
         })
+        if (sensor) this.meet(photo, edit)
         bench.keys = { ...bench.keys, film: filmKey, finish: '' }
       }
       source = film
@@ -361,6 +406,7 @@ export class Renderer {
         bench = this.bench(name, w, h)
         this.copy(result, this.surface(bench, 'film'), [0, 0], [0, 0], [w, h])
       })
+      this.meet(photo, edit)
     } else {
       bench = this.bench(name, w, h)
       bench.keys = {}
@@ -415,6 +461,13 @@ export class Renderer {
 
   /** Finished pixels as bytes (RGBA) or 16-bit values, in Display P3 or sRGB. */
   async pixels(source: GPUTexture, space: 'srgb' | 'display-p3', deep: boolean): Promise<ArrayBuffer> {
+    const out = this.packed(source, space, deep)
+    const data = await this.gpu.read(out, out.size)
+    out.destroy()
+    return data
+  }
+
+  private packed(source: GPUTexture, space: 'srgb' | 'display-p3', deep: boolean): GPUBuffer {
     const { gpu } = this
     const { width, height } = source
     const size = width * height * (deep ? 8 : 4)
@@ -426,9 +479,79 @@ export class Renderer {
     const encoder = gpu.device.createCommandEncoder()
     gpu.run(encoder, gpu.compute(PACK_SHADER), [this.params(info, GPUBufferUsage.UNIFORM), source.createView(), out], width, height)
     this.submit(encoder)
-    const data = await gpu.read(out, size)
-    out.destroy()
-    return data
+    return out
+  }
+
+  /**
+   * The photo on each of some films at its usual settings, or on none, small. All are drawn and read back together.
+   * A film comes with its table; one without is developed.
+   */
+  cards(photo: Loaded, edit: Edit, films: { film: FilmInfo | null; table?: Table }[], width: number, height: number): Promise<ImageData[]> {
+    return this.alone(photo, async () => {
+      const { gpu } = this
+      const size = width * height * 4
+      const all = gpu.device.createBuffer({ size: size * films.length, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST })
+      let sample = null as { of: string; colors: Float32Array } | null
+      for (const [i, { film, table }] of films.entries()) {
+        const on: Edit = { ...edit, film: { ...usually(film?.id ?? null), format: film && /^instax/.test(film.id) ? film.format : '35mm' } }
+        const bench = this.bench('cards', width, height)
+        const key = this.sceneKey(photo, on, width, height)
+        let out: GPUTexture
+        if (film && table) {
+          if (bench.keys.scene !== key) {
+            this.scene(bench, photo, on, geometry(on, photo.width, photo.height), width, height, 0, 0)
+            bench.keys = { place: bench.keys.place, noise: bench.keys.noise, scene: key }
+          }
+          // The engine shows a slide as bright as lets its lightest hundredth be white.
+          if (film.kind === 'slide' && sample?.of !== key) sample = { of: key, colors: await this.colors(this.surface(bench, 'scene')) }
+          const lift = film.kind === 'slide' ? liftOf(table, sample!.colors) : 1
+          const encoder = gpu.device.createCommandEncoder()
+          gpu.run(encoder, gpu.compute(TABLE_SHADER), [
+            this.params(new Float32Array([lift, 0, 0, 0]), GPUBufferUsage.UNIFORM), this.surface(bench, 'scene').createView(), this.table(table).createView(),
+            gpu.sampler, this.surface(bench, 'film').createView(),
+          ], width, height)
+          this.submit(encoder)
+          out = this.surface(bench, 'out')
+          this.finish(this.surface(bench, 'film'), out, on, { outW: width, outH: height, x: 0, y: 0, scale: width / geometry(on, photo.width, photo.height).width, depth: 255 })
+          bench.keys = { ...bench.keys, film: '', finish: '' }
+        } else out = await this.drawWhole('cards', photo, on, width, height, false, true)
+        const packed = this.packed(out, 'srgb', false)
+        const encoder = gpu.device.createCommandEncoder()
+        encoder.copyBufferToBuffer(packed, 0, all, i * size, size)
+        gpu.device.queue.submit([encoder.finish()])
+        packed.destroy()
+      }
+      const bytes = await gpu.read(all, all.size)
+      all.destroy()
+      return films.map((_, i) => new ImageData(new Uint8ClampedArray(bytes, i * size, size), width, height))
+    }, edit)
+  }
+
+  private table(table: Table): GPUTexture {
+    let texture = this.tables.get(table)
+    if (!texture) {
+      texture = this.gpu.device.createTexture({ size: [SIDE, SIDE, SIDE], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+      this.gpu.device.queue.writeTexture({ texture }, table, { bytesPerRow: SIDE * 8, rowsPerImage: SIDE }, [SIDE, SIDE, SIDE])
+      this.tables.set(table, texture)
+    }
+    return texture
+  }
+
+  /** Every third pixel of every third row. */
+  private async colors(source: GPUTexture): Promise<Float32Array> {
+    const { device } = this.gpu
+    const { width, height } = source
+    const row = Math.ceil((width * 8) / 256) * 256
+    const buffer = device.createBuffer({ size: row * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+    const encoder = device.createCommandEncoder()
+    encoder.copyTextureToBuffer({ texture: source }, { buffer, bytesPerRow: row }, [width, height])
+    device.queue.submit([encoder.finish()])
+    await buffer.mapAsync(GPUMapMode.READ)
+    const half = new Uint16Array(buffer.getMappedRange())
+    const rgb: number[] = []
+    for (let y = 1; y < height; y += 3) for (let x = 1; x < width; x += 3) for (let c = 0; c < 3; c++) rgb.push(fromHalf(half[(y * row) / 2 + x * 4 + c]))
+    buffer.destroy()
+    return Float32Array.from(rgb)
   }
 
   /** Part of the photo as it was decoded, at 1 / 2^level of its size or the smallest there is, for a search to look through. */
@@ -473,4 +596,30 @@ export class Renderer {
     buffer.destroy()
     return sum
   }
+}
+
+/** How much brighter the engine shows a slide of these colors: until its lightest hundredth is as clear as bare film, or eight times. */
+function liftOf(table: Table, colors: Float32Array): number {
+  const n = SIDE
+  const seen = new Float32Array(colors.length / 3)
+  for (let i = 0; i < seen.length; i++) {
+    let at = 0
+    let [fr, fg, fb] = [0, 0, 0]
+    for (let c = 2; c >= 0; c--) {
+      const x = Math.min(1, Math.max(0, toWork(colors[i * 3 + c]))) * (n - 1)
+      const k = Math.min(n - 2, Math.floor(x))
+      at = at * n + k
+      if (c === 2) fb = x - k
+      else if (c === 1) fg = x - k
+      else fr = x - k
+    }
+    let v = 0
+    for (let k = 0; k < 8; k++) {
+      const w = (k & 1 ? fr : 1 - fr) * (k & 2 ? fg : 1 - fg) * (k & 4 ? fb : 1 - fb)
+      if (w) v += w * fromHalf(table[(at + (k & 1) + (k & 2 ? n : 0) + (k & 4 ? n * n : 0)) * 4 + 1])
+    }
+    seen[i] = v ** 3
+  }
+  const clear = fromHalf(table[(n ** 3 - 1) * 4 + 1]) ** 3
+  return Math.min(8, Math.max(1, clear / Math.max(1e-4, seen.sort()[Math.floor(seen.length * 0.99)])))
 }

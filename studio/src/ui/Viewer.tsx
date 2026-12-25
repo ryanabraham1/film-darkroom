@@ -573,7 +573,7 @@ export function Viewer() {
     <div className="stage" ref={box} style={{ cursor }} onPointerDown={down}
       onPointerMove={(e) => { const r = box.current!.getBoundingClientRect(); setPointer({ x: e.clientX - r.left, y: e.clientY - r.top, alt: e.altKey }); if (selecting) point(e) }}
       onPointerLeave={() => { setPointer(null); if (selecting) hoverAt(null) }}>
-      <canvas ref={canvas} role="img" aria-label={photoById(s.photoId)?.name ?? 'Photo'} style={{ visibility: s.loaded ? 'visible' : 'hidden' }} />
+      <canvas ref={canvas} role="img" aria-label={photoById(s.photoId)?.name ?? 'Photo'} style={{ visibility: s.loaded && !s.status ? 'visible' : 'hidden' }} />
       {p && s.tool === 'crop' && <CropFrame p={p} edit={edit} />}
       {view && s.tool === 'masks' && !s.picking && <svg className="over" pointerEvents="none"><g pointerEvents="auto"><MaskShapes s={view} edit={edit} /></g></svg>}
       {view && selecting && !s.picking && <svg className="over" pointerEvents="none">
@@ -596,11 +596,11 @@ export function Viewer() {
       {s.compare === 'split' && s.loaded && s.tool !== 'crop' && <><span className="badge" style={{ left: 12 }}>Before</span><span className="badge" style={{ right: 12 }}>After</span></>}
       {s.compare === 'before' && s.loaded && s.tool !== 'crop' && <span className="badge" style={{ left: 12 }}>Before</span>}
       {s.picking && <span className="badge" style={{ left: '50%', transform: 'translateX(-50%)' }}>{s.picking.hint}. Esc to cancel</span>}
-      {!s.loaded && (
+      {(!s.loaded || s.status) && (
         <div className="center">
-          {s.status && thumb && <img src={thumbUrl(thumb)} alt="" style={{ position: 'absolute', maxWidth: 'calc(100% - 48px)', maxHeight: 'calc(100% - 48px)', opacity: 0.45, pointerEvents: 'none' }} />}
-          {s.status && <div role="status"><span style={{ background: '#1b1b1bcc', padding: '6px 12px', borderRadius: 6, color: 'var(--strong)', zIndex: 1 }}>{s.status}</span></div>}
-          {s.error && <div role="alert"><h2 style={{ color: 'var(--strong)' }}>This photo could not be opened</h2><p className="quiet">{s.error}</p>
+          {s.status && thumb && <img src={thumbUrl(thumb)} alt="" style={{ position: 'absolute', inset: 24, width: 'calc(100% - 48px)', height: 'calc(100% - 48px)', objectFit: 'contain', pointerEvents: 'none' }} />}
+          {s.status && <span className="badge" role="status" style={{ left: '50%', transform: 'translateX(-50%)' }}>{s.status}</span>}
+          {!s.loaded && s.error && <div role="alert"><h2 style={{ color: 'var(--strong)' }}>This photo could not be opened</h2><p className="quiet">{s.error}</p>
             <button className="soft" onClick={() => { const id = s.photoId!; setSession({ photoId: null, error: null }); void openPhoto(id) }}>Try again</button></div>}
         </div>
       )}

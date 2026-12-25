@@ -23,6 +23,16 @@ edits stay in the browser; nothing is uploaded.
 At 100% and on export, the engine works on the full-size photo in tiles that match exactly at their edges.
 While a control is held, the view is drawn as finely as keeps up with the hand, and in full once it rests.
 
+**What is made ahead.** The pictures in the film list come from a table of colors for each film, 25 to a side. A worker
+makes these once, on the first visit, and the browser keeps them until the engine or the films change. They leave out
+grain, halation and what this camera sees differently. On two photos checked, they were 0.5 from the developed picture
+for the median film and 1.9 for the worst (mean Oklab difference × 100, of which about 2 is just visible). Phoenix 200,
+a negative seen on a screen, can have no table and is developed. The photos beside the open one are decoded before they
+are asked for, and stay on the graphics card as far as there is room (1.1 GB, or 0.4 GB on computers with less than
+8 GB). A film that has just been picked is drawn at once without its grain and without what
+this camera sees of it, both of which take many times as long as the picture the first time. They follow when nothing
+has been touched for about half a second, and exports always have them.
+
 ## What is and is not measured
 
 - 60 films. The 49 from Fotufilm are as they published them, but for the orange mask of five Kodak negatives (below).
