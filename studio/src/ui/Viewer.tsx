@@ -174,7 +174,8 @@ function MaskShapes({ s, edit }: { s: Space; edit: Edit }) {
   const [m, i] = chosenPart(edit, id, partId)
   const part = edit.masks[m]?.parts[i]
   if (!part || (part.kind !== 'linear' && part.kind !== 'radial')) return null
-  const path = `masks.${m}.parts.${i}.shape`
+  const at = `masks.${m}.parts.${i}`
+  const path = `${at}.shape`
   const drag = (from: React.PointerEvent, change: (x: number, y: number, e: PointerEvent) => number[]) => {
     let last = part.shape
     follow(from, {
@@ -215,13 +216,42 @@ function MaskShapes({ s, edit }: { s: Space; edit: Edit }) {
     return `${j ? 'L' : 'M'}${q[0].toFixed(1)} ${q[1].toFixed(1)}`
   }).join('')
   const reach = (x: number, y: number) => [Math.cos(rad) * (x - cx) * aspect + Math.sin(rad) * (y - cy), Math.cos(rad) * (y - cy) - Math.sin(rad) * (x - cx) * aspect]
+  const inner = 1 - part.feather / 100
+  // Moves by as much as the hand does, wherever the inner ring was taken hold of.
+  const soften = (from: React.PointerEvent) => {
+    const far = (e: { clientX: number; clientY: number }) => {
+      const to = locate(e.clientX, e.clientY)
+      const [a, b] = to ? reach(to.x, to.y) : [0, 0]
+      return to && Math.hypot(a / rx, b / ry)
+    }
+    const start = far(from)
+    let last = part.feather
+    follow(from, {
+      move: (e) => {
+        const now = far(e)
+        if (start === null || now === null) return
+        last = Math.round(Math.min(100, Math.max(0, part.feather - (now - start) * 100)) * 10) / 10
+        preview(set(edit, `${at}.feather`, last))
+      },
+      end: () => last !== part.feather && apply('Mask feather', set(edit, `${at}.feather`, last)),
+    })
+  }
   const top = spot(0, -1)
   const center = s.at(cx, cy)
+  // Its handles are between those of the outer ring, and stay clear of the one in the middle.
+  const grips = [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([u, v]) => {
+    const edge = spot(u * Math.SQRT1_2, v * Math.SQRT1_2)
+    const [dx, dy] = [edge[0] - center[0], edge[1] - center[1]]
+    const k = Math.max(inner, 24 / (Math.hypot(dx, dy) || 1))
+    return [center[0] + dx * k, center[1] + dy * k] as [number, number]
+  })
   const n = Math.hypot(top[0] - center[0], top[1] - center[1]) || 1
   const knob: [number, number] = [top[0] + ((top[0] - center[0]) / n) * 26, top[1] + ((top[1] - center[1]) / n) * 26]
   return (
     <g fill="none" stroke="#fff" strokeWidth="1.5">
-      <path d={ring(1)} /><path d={ring(Math.max(0.02, 1 - part.feather / 100))} strokeDasharray="6 5" opacity="0.7" />
+      <path d={ring(1)} /><path d={ring(Math.max(0.02, inner))} strokeDasharray="6 5" opacity="0.7" />
+      <path d={ring(Math.max(0.02, inner))} stroke="transparent" strokeWidth="14" style={{ cursor: 'grab' }}
+        onPointerDown={(e) => { if (!main(e)) return; e.stopPropagation(); e.preventDefault(); soften(e) }}><title>Full inside here</title></path>
       <path d={`M${top[0]} ${top[1]}L${knob[0]} ${knob[1]}`} />
       {[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([u, v]) => (
         <Handle key={`${u}${v}`} at={spot(u, v)} label="Resize" onDown={(from) => drag(from, (x, y, e) => {
@@ -230,6 +260,7 @@ function MaskShapes({ s, edit }: { s: Space; edit: Edit }) {
           return u ? [cx, cy, size, e.shiftKey ? (size * ry) / rx : ry, turn] : [cx, cy, e.shiftKey ? (size * rx) / ry : rx, size, turn]
         })} />
       ))}
+      {grips.map((q, j) => <Handle key={j} at={q} fill="#9a9a9a" label="Full inside here" onDown={soften} />)}
       <Handle at={knob} label="Turn" onDown={(from) => drag(from, (x, y) => [cx, cy, rx, ry, (Math.atan2(y - cy, (x - cx) * aspect) * 180) / Math.PI + 90])} />
       <Handle at={center} fill="#e8a33d" label="Move" onDown={(from) => drag(from, (x, y) => [x, y, rx, ry, turn])} />
     </g>

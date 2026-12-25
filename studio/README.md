@@ -53,6 +53,11 @@ While a control is held, the view is drawn as finely as keeps up with the hand, 
 Curves for films added here were fitted to the same sheets, so for those the first three rows show a good fit, not a
 prediction. The last row is two simulations differing, and does not say which is nearer to film.
 
+### Masks
+
+A radial mask has two rings: all of the mask inside the dashed one, none of it outside the other. Both can be dragged
+in the photo, and **Feather** is the distance between them.
+
 ### Selecting
 
 **Masks → Select** outlines what is under the pointer, and a click selects it: a neck, a shirt, a car, a leaf. A box
